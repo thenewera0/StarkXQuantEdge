@@ -14,9 +14,13 @@ cadence never re-logs the same 4h candle.
 
 from __future__ import annotations
 
+import logging
+
 from . import persistence
 from .config import settings
 from .signal_service import compute_signal
+
+logger = logging.getLogger(__name__)
 
 # WHAT THE SCANNER SWEEPS, and why it is no longer crypto-only.
 #
@@ -290,7 +294,10 @@ def scan_once(min_confidence: float | None = None) -> dict:
             try:
                 sig = compute_signal(symbol, interval, market=market, with_news=False)
             except Exception:
+                # Never swallow silently: a config typo once crashed every candidate for 5 weeks
+                # and the dashboard called it "quiet by design".
                 errors += 1
+                logger.exception("core scan failed for %s %s", symbol, interval)
                 continue
             if persistence.signal_exists(sig["symbol"], interval, sig["as_of"]):
                 continue  # already logged this bar (live or shadow)

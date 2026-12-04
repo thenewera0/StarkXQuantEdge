@@ -62,6 +62,11 @@ class Settings(BaseSettings):
 
     # Self-calibration monitor (Blueprint v2 §4.6): shrink size when the calibrated probabilities
     # stop matching outcomes (rolling Brier worse than the base rate). "Knows when it doesn't know."
+    # Restored 2026-12-04: commit 706f52c deleted this line by accident, so every core candidate
+    # that cleared the conviction floor raised AttributeError in sizing and the scanner silently
+    # skipped it — zero core signals from 2026-10-27 to 2026-12-04.
+    calibration_monitor_enabled: bool = True
+
     # Geometry Invariants Hardening (Phase 7.1)
     enforce_geometry_invariants: bool = False  # Behind flag: validates trade levels against geometry anomalies
     min_stop_distance_pct: float = 0.0025      # Reject micro stops < 0.25% (prevents leverage traps)
