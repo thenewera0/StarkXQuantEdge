@@ -336,6 +336,17 @@ _CRYPTO_EXCLUDE_BASES = {
     "WBTC", "WBETH", "BETH", "USDE", "SUSDE", "XUSD", "BFUSD", "USTC", "PAXG", "XAUT",
     "RLUSD", "RWUSD", "U", "PYUSD", "USDD", "FRAX", "EURI",   # newer USD/EUR stablecoins
 }
+# Binance lists tokenized stocks/ETFs as "<TICKER>B"/USDT (NVDAB, TSLAB, SPYB, and leveraged or
+# inverse ETFs like TQQQB/SOXSB). They are equity exposure, not crypto: the core edge was never
+# measured on them, and the global fallback feed cannot price them during a Binance rate ban.
+# Real crypto bases that happen to end in "B" are allow-listed.
+_CRYPTO_B_SUFFIX_OK = {"BNB", "ARB", "CKB", "SHIB", "TRB", "YB", "ORB", "WLDB"}
+
+
+def _is_tokenized_equity(base: str) -> bool:
+    return len(base) >= 3 and base.endswith("B") and base not in _CRYPTO_B_SUFFIX_OK
+
+
 # Liquidity floors are per-HOLDING-PERIOD, because the same spread is a different problem at
 # different horizons. A 15-minute flash trade pays the round trip against a ~0.3% move; a
 # six-month allocation pays it once against a 30% move. So the fast consumers demand deep books
@@ -377,6 +388,8 @@ def crypto_universe(limit: int = 150, min_volume: float = _CRYPTO_MIN_VOLUME) ->
                 continue
             base = sym[:-4]
             if base in _CRYPTO_EXCLUDE_BASES or base.endswith(("UP", "DOWN", "BULL", "BEAR")):
+                continue
+            if _is_tokenized_equity(base) or not base.isascii():
                 continue
             try:
                 qv = float(t.get("quoteVolume") or 0.0)

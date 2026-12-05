@@ -65,6 +65,37 @@ def fetch_klines_range(symbol: str, interval: str, start_ms: int, end_ms: int) -
     return df[["open", "high", "low", "close", "volume"]].dropna()
 
 
+# Rate-limit cooldown. 429 = slow down, 418 = this IP is auto-banned for ignoring 429s. Every
+# further request during a ban LENGTHENS it, and the scanner, Lab and Flash bot all share one IP,
+# so after a 418/429 we stop calling Binance spot until the window passes and use the fallback.
+_spot_banned_until = 0.0
+
+
+class _BinanceCooldown(httpx.HTTPError):
+    pass
+
+
+def _spot_get(url: str, params: dict, timeout: float) -> list:
+    global _spot_banned_until
+    import time as _t
+    if _t.time() < _spot_banned_until:
+        raise _BinanceCooldown(f"Binance spot cooling down for {int(_spot_banned_until - _t.time())}s")
+    resp = httpx.get(url, params=params, timeout=timeout)
+    if resp.status_code in (418, 429):
+        try:
+            wait = float(resp.headers.get("Retry-After") or 0)
+        except ValueError:
+            wait = 0.0
+        _spot_banned_until = _t.time() + max(wait, 120.0 if resp.status_code == 418 else 30.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def spot_cooldown_remaining() -> float:
+    import time as _t
+    return max(0.0, _spot_banned_until - _t.time())
+
+
 def fetch_klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500) -> pd.DataFrame:
     """Return an OHLCV DataFrame indexed by close time (UTC).
 
@@ -77,9 +108,7 @@ def fetch_klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500
     url = f"{SPOT_BASE}/api/v3/klines"
     params = {"symbol": symbol.upper(), "interval": interval, "limit": limit}
     try:
-        resp = httpx.get(url, params=params, timeout=15.0)
-        resp.raise_for_status()
-        rows = resp.json()
+        rows = _spot_get(url, params, 15.0)
     except httpx.HTTPError as exc:
         # Binance geo-blocks cloud IPs (418/451). Fall back to a global source (CryptoCompare).
         from .kraken import fetch_klines as _cc_fetch_klines
@@ -121,9 +150,7 @@ def fetch_klines_history(symbol: str = "BTCUSDT", interval: str = "1h", total: i
         if end_time is not None:
             params["endTime"] = end_time
         try:
-            resp = httpx.get(url, params=params, timeout=20.0)
-            resp.raise_for_status()
-            rows = resp.json()
+            rows = _spot_get(url, params, 20.0)
         except httpx.HTTPError as exc:
             # Geo-block fallback: return one CryptoCompare batch (up to 2000 bars) and stop paging.
             if not chunks:
