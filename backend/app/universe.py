@@ -334,6 +334,7 @@ _CRYPTO_EXCLUDE_BASES = {
     "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "USD1", "EUR", "GBP", "AEUR", "TRY", "BRL",
     "ARS", "JPY", "PLN", "RON", "ZAR", "COP", "MXN", "CZK", "UAH", "IDRT", "NGN", "VAI", "USDS",
     "WBTC", "WBETH", "BETH", "USDE", "SUSDE", "XUSD", "BFUSD", "USTC", "PAXG", "XAUT",
+    "RLUSD", "RWUSD", "U", "PYUSD", "USDD", "FRAX", "EURI",   # newer USD/EUR stablecoins
 }
 # Liquidity floors are per-HOLDING-PERIOD, because the same spread is a different problem at
 # different horizons. A 15-minute flash trade pays the round trip against a ~0.3% move; a
@@ -365,7 +366,10 @@ def crypto_universe(limit: int = 150, min_volume: float = _CRYPTO_MIN_VOLUME) ->
     rows: list[dict] = []
     try:
         import httpx
-        resp = httpx.get("https://api.binance.com/api/v3/ticker/24hr", timeout=45.0)
+        # Public market-data mirror: api.binance.com returns 418/451 from cloud regions (Render),
+        # which left the production universe with ZERO crypto symbols to scan.
+        from .data.binance import SPOT_BASE
+        resp = httpx.get(f"{SPOT_BASE}/api/v3/ticker/24hr", timeout=45.0)
         resp.raise_for_status()
         for t in resp.json():
             sym = t.get("symbol", "")
@@ -389,9 +393,16 @@ def crypto_universe(limit: int = 150, min_volume: float = _CRYPTO_MIN_VOLUME) ->
         rows = []
 
     if not rows:   # venue unreachable — keep the system usable on the proven core
+        # Volume is unknown here, not zero. Recording 0.0 meant the min_volume filter below
+        # discarded every fallback symbol, so "fallback" silently produced an empty universe.
         rows = [{"symbol": s, "category": "crypto", "group": "spot", "name": s[:-4],
-                 "provider": "binance", "provider_symbol": s, "allocatable": True, "note": "",
-                 "quote_volume": 0.0, "price": 0.0, "change_pct": 0.0} for s in _CRYPTO_CORE]
+                 "provider": "binance", "provider_symbol": s, "allocatable": True,
+                 "note": "volume unavailable (venue unreachable)",
+                 "quote_volume": float("inf"), "price": 0.0, "change_pct": 0.0} for s in _CRYPTO_CORE]
+        with _crypto_lock:
+            # Retry in 10 minutes rather than pinning the fallback for 24 hours.
+            _crypto_cache = (now - 86400 + 600, rows)
+        return rows[:limit]
 
     rows.sort(key=lambda r: r["quote_volume"], reverse=True)
     with _crypto_lock:
