@@ -23,13 +23,26 @@ from app.lab.models import LabEvent, LabPosition
 
 
 router = APIRouter(prefix="/lab", tags=["starkx-lab"])
-_engine = LabEngine()
+_engine_singleton: Optional[LabEngine] = None
 
-# Seed backfill if empty
-try:
-    _engine.seed_12m_backfill()
-except Exception:
-    pass
+
+def get_engine() -> LabEngine:
+    """Created on first use, not at import: in production the Lab lives in Postgres, and a database
+    hiccup at import time must not stop the whole API from booting."""
+    global _engine_singleton
+    if _engine_singleton is None:
+        eng = LabEngine()
+        eng.seed_12m_backfill()  # now only purges the old synthetic trades
+        _engine_singleton = eng
+    return _engine_singleton
+
+
+class _EngineProxy:
+    def __getattr__(self, name):
+        return getattr(get_engine(), name)
+
+
+_engine = _EngineProxy()
 
 
 class EvidenceProgress(BaseModel):
@@ -161,26 +174,26 @@ def get_leaderboard() -> List[VariantRow]:
         else:
             target_t, target_d = 120, 120
 
-        # After tax USD per year at $1k capital
-        # Scenario A: 31.2% tax on winning trades with no loss offset
-        # Scenario B: 31.2% on gains and losses netted (identical to v2)
-        mean_r = v["mean_net_r"]
-        trades_per_year = max(12, n_trades * (365 / max(active_days, 1)))
-        gross_win_r = max(0.0, mean_r * 1.5)
-        gross_loss_r = max(0.0, 0.5)
-
-        # Flat $5 risk on $1k capital (0.5%)
-        annual_gross_win = gross_win_r * 5.0 * (trades_per_year / 2)
-        annual_gross_loss = gross_loss_r * 5.0 * (trades_per_year / 2)
-        
-        # Scenario A: 31.2% on gains without offset
-        tax_a = annual_gross_win * 0.312
-        net_a = (annual_gross_win - annual_gross_loss) - tax_a
-
-        # Scenario B: 31.2% on net (gains and losses netted, identical to v2)
-        net_b_pre = annual_gross_win - annual_gross_loss
-        tax_b = max(0.0, net_b_pre * 0.312)
-        net_b = net_b_pre - tax_b
+        # After-tax USD per year at $1k, from this variant's ACTUAL closed forward trades.
+        # (Previously invented: wins = 1.5 x mean R, losses a constant 0.5R, >= 12 trades/yr, which
+        # showed -$15/yr for variants that had never traded.) Lab books are $10k; scale by 1/10.
+        trades = _engine.storage.get_variant_trades(vid, forward_only=True)
+        nets = []
+        for t in trades:
+            costs = sum(float(t.get(k) or 0.0) for k in
+                        ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
+            nets.append((float(t.get("realized_pnl_usd") or 0.0) - costs) / 10.0)
+        if nets:
+            days_seen = sorted(str(t["entry_time"])[:10] for t in trades)
+            span = max(1, (datetime.strptime(days_seen[-1], "%Y-%m-%d") -
+                           datetime.strptime(days_seen[0], "%Y-%m-%d")).days + 1)
+            ann = 365.0 / max(span, 30)   # never annualise less than a month of evidence
+            wins = sum(x for x in nets if x > 0)
+            total = sum(nets)
+            net_a = (total - 0.312 * wins) * ann          # Scenario A: losses not set off
+            net_b = (total - 0.312 * max(0.0, total)) * ann  # Scenario B: netted
+        else:
+            net_a = net_b = 0.0
 
         rows.append(VariantRow(
             strategyId=v["strategy_id"],
@@ -201,7 +214,8 @@ def get_leaderboard() -> List[VariantRow]:
             afterTaxUsdPerYearAt1k=TaxYears(a=round(net_a, 2), b=round(net_b, 2)),
             weightPct=round(v["weight_pct"] * 100.0, 2),
             takerMeanR=round(v["mean_net_r"], 4),
-            makerMeanR=round(v["mean_net_r"] + 0.05, 4),  # maker execution advantage comparison
+            # No maker twin is tracked live (it used to be shown as taker + 0.05R, an invented edge).
+            makerMeanR=round(v["mean_net_r"], 4),
             evidenceProgress=EvidenceProgress(
                 trades=n_trades,
                 days=active_days,
@@ -330,7 +344,7 @@ def get_tax(include_nse: bool = Query(default=True)) -> List[LabTaxScenarioRow]:
     # Scenario C: Section 43(5) NSE F&O Business Income (100% loss offset + deductible trading friction)
     est_expenses = (gains + losses) * 0.0008  # ~8 bps avg statutory friction (brokerage, STT, turnover, GST)
     taxable_c = max(0.0, net_pnl - est_expenses)
-    tax_c = taxable_c * 0.30
+    tax_c = taxable_c * 0.30 * 1.04   # 30% slab + 4% health & education cess (cess was shown but not charged)
     net_c = net_pnl - tax_c - est_expenses
     eff_rate_c = round((tax_c / max(net_pnl, 1e-4)) * 100.0, 2) if net_pnl > 0 else 0.0
 
@@ -369,7 +383,7 @@ def get_tax(include_nse: bool = Query(default=True)) -> List[LabTaxScenarioRow]:
                 grossGainUsd=round(gains, 2),
                 grossLossUsd=round(losses, 2),
                 tdsDeductedUsd=0.0,
-                cessUsd=round(tax_c * 0.04, 2),
+                cessUsd=round(taxable_c * 0.30 * 0.04, 2),
                 totalTaxUsd=round(tax_c, 2),
                 netProfitAfterTaxUsd=round(net_c, 2),
                 effectiveTaxRatePct=eff_rate_c,

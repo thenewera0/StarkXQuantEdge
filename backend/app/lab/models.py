@@ -116,6 +116,7 @@ class LabPosition:
     twin_pnl_usd: float = 0.0      # Section 4 twin execution tracking
     is_backfill: bool = False      # Section 6 backfill flag
     warm_start: bool = False       # Flagged True if entered before next bar open; excluded from tier evidence
+    resolved_through: str | None = None  # ISO close-time of the last resolver bar applied (idempotent ticks)
 
     @property
     def net_pnl_usd(self) -> float:

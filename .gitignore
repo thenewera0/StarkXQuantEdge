@@ -31,3 +31,6 @@ data_cache/
 scratch/
 backend/data/backups/
 
+
+# Lab state lives in Postgres in production; local SQLite is scratch
+backend/data/lab.db

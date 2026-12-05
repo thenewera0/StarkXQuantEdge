@@ -86,6 +86,43 @@ async def lifespan(app: FastAPI):
                 _flash_job, "interval", minutes=settings.flash_interval_minutes,
                 id="flash", replace_existing=True, max_instances=1,
             )
+        # StarkX Lab: multi-strategy PAPER sandbox. Until 2026-12-05 nothing scheduled it, so its
+        # 18 variants never evaluated a bar in production.
+        if settings.lab_enabled:
+            def _lab_bar_close() -> None:
+                from datetime import datetime as _dt, timezone as _tz
+                from .lab.api import get_engine
+                hour = _dt.now(_tz.utc).hour
+                tfs = ["1h"] + (["4h"] if hour % 4 == 0 else []) + (["1d"] if hour == 0 else [])
+                eng = get_engine()
+                for tf in tfs:
+                    try:
+                        logger.info("lab bar close %s: %s", tf, eng.run_bar_close(tf))
+                    except Exception:
+                        logger.exception("lab bar close %s failed", tf)
+
+            def _lab_resolve() -> None:
+                from .lab.api import get_engine
+                try:
+                    get_engine().resolve_open_positions_tick()
+                except Exception:
+                    logger.exception("lab resolver failed")
+
+            def _lab_daily() -> None:
+                from .lab.api import get_engine
+                try:
+                    eng = get_engine()
+                    logger.info("lab self-improvement: %s", eng.run_self_improvement_cycle())
+                    eng.storage.prune_events()
+                except Exception:
+                    logger.exception("lab daily cycle failed")
+
+            _scheduler.add_job(_lab_bar_close, "cron", minute=1, id="lab_bar_close",
+                               replace_existing=True, max_instances=1, misfire_grace_time=600)
+            _scheduler.add_job(_lab_resolve, "interval", minutes=5, id="lab_resolve",
+                               replace_existing=True, max_instances=1)
+            _scheduler.add_job(_lab_daily, "cron", hour=0, minute=20, id="lab_daily",
+                               replace_existing=True, max_instances=1, misfire_grace_time=3600)
         # Funding-carry arbitrage detector (hourly; funding updates slowly).
         if settings.arb_funding_enabled:
             def _arb_job() -> None:

@@ -12,7 +12,10 @@ Manages:
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import logging
+import time as _time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +35,26 @@ from app.lab.strategies import build_strategy, list_registered_strategies
 SPEC_PATH = Path(__file__).resolve().parents[3] / "config" / "lab_spec.json"
 DATA_CACHE_DIR = Path(__file__).resolve().parents[2] / "data_cache"
 
+logger = logging.getLogger(__name__)
+
+_TF_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+# Typical perp funding per 8h. Charged pro rata per resolver bar (it used to be charged in FULL on
+# every tick: at 5-minute ticks that is 96x the real rate, ~5.8% of notional over a 48h hold).
+_FUNDING_8H = 0.0001
+# Strategies built for NSE index data. The Lab's feed is crypto perps only, so running them would
+# score Indian-index logic on crypto prices. They stay registered but paused until a feed exists.
+_NO_FEED_PREFIXES = ("nse_",)
+_candle_cache: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
+
+
+def _variant_direction(strategy_id: str, variant_id: str) -> str:
+    """Registered direction. Cross-sectional and pairs books are two-sided by construction."""
+    if "short" in variant_id.lower():
+        return "short"
+    if "pairs" in variant_id.lower() or strategy_id.startswith("xs_"):
+        return "both"
+    return "long"
+
 
 class LabEngine:
     """Singleton Engine coordinating active multi-strategy paper trading."""
@@ -40,6 +63,8 @@ class LabEngine:
         self.storage = storage or LabStorage()
         self.spec = self._load_spec()
         self._init_variants()
+        self._pause_unfed_variants()
+        self._last_tick_at: Optional[float] = None
 
     def _load_spec(self) -> dict:
         if SPEC_PATH.exists():
@@ -59,7 +84,7 @@ class LabEngine:
             starting = s_conf.get("starting_variants", [f"{strat_id}_base"])
             for vid in starting:
                 if vid not in existing:
-                    direction = "short" if "short" in vid.lower() else ("both" if "pairs" in vid.lower() else "long")
+                    direction = _variant_direction(strat_id, vid)
                     row = {
                         "variant_id": vid,
                         "strategy_id": strat_id,
@@ -79,17 +104,58 @@ class LabEngine:
                         variant_id=vid,
                     )
 
-    def load_candles(self, symbol: str, timeframe: str) -> pd.DataFrame:
-        """Loads cached OHLCV candles from parquet."""
+    def _pause_unfed_variants(self) -> None:
+        known = set()
+        for v in self.storage.get_all_variants():
+            known.add(v["variant_id"])
+            want = _variant_direction(v["strategy_id"], v["variant_id"])
+            if v["direction"] != want:
+                v["direction"] = want
+                self.storage.save_variant(v)
+            if v["strategy_id"].startswith(_NO_FEED_PREFIXES) and v["status"] == "active":
+                v["status"] = "paused"
+                v["paused_at"] = datetime.now(timezone.utc).isoformat()
+                v["pause_reason"] = "No NSE intraday feed wired into the Lab (crypto perps only)"
+                self.storage.save_variant(v)
+        # Positions filed under a variant that does not exist (the old l6 "<vid>_short") can never
+        # be evaluated or capped. Close the books on them.
+        self.storage.delete_orphan_positions(known)
+
+    def load_candles(self, symbol: str, timeframe: str, n: int = 400) -> pd.DataFrame:
+        """CLOSED bars from the live exchange feed, cached until the next bar closes.
+
+        This used to read only the local parquet research cache, which is gitignored: the deployed
+        server had no candles at all, so no strategy ever saw a bar and nothing ever resolved.
+        The parquet cache is kept as a fallback for offline research runs.
+        """
         sym = symbol.upper()
         if not sym.endswith("USDT") and "/" not in sym:
             sym += "USDT"
+        key = (sym, timeframe)
+        now = _time.time()
+        hit = _candle_cache.get(key)
+        if hit and now < hit[0] and len(hit[1]) >= min(n, len(hit[1])):
+            return hit[1]
+        try:
+            from app.data.binance import fetch_klines_history
+            df = fetch_klines_history(sym, timeframe, total=n)
+            df = df[["open", "high", "low", "close", "volume"]].astype(float)
+            df.index = pd.to_datetime(df.index, utc=True)
+            # Drop the still-forming bar: its close time is in the future.
+            df = df[df.index <= pd.Timestamp.now(tz="UTC")]
+            tf_s = _TF_SECONDS.get(timeframe, 3600)
+            expires = (df.index[-1].timestamp() + tf_s + 5) if len(df) else now + 60
+            _candle_cache[key] = (max(now + 30, min(expires, now + tf_s)), df)
+            return df
+        except Exception as exc:  # noqa: BLE001 - fall back to the offline cache, then to empty
+            logger.warning("lab live candles failed for %s %s: %r", sym, timeframe, exc)
+            return self._load_parquet(sym, timeframe)
 
+    def _load_parquet(self, sym: str, timeframe: str) -> pd.DataFrame:
         p_path = DATA_CACHE_DIR / f"{sym}_{timeframe}.parquet"
         if not p_path.exists():
-            # Fallback to 4h or 1h resampling
             fallback = DATA_CACHE_DIR / f"{sym}_4h.parquet"
-            if fallback.exists():
+            if fallback.exists() and timeframe in ("4h", "1d"):
                 df_raw = pd.read_parquet(fallback)
                 if not isinstance(df_raw.index, pd.DatetimeIndex) and "open_time" in df_raw.columns:
                     df_raw = df_raw.set_index("open_time")
@@ -99,17 +165,7 @@ class LabEngine:
                         "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"
                     }).dropna()
                 return df_raw
-            # Secondary fallback for BTC/ETH daily
-            p_daily = DATA_CACHE_DIR / f"{sym}_daily_2017_2020.parquet"
-            if p_daily.exists():
-                df_raw = pd.read_parquet(p_daily)
-                if not isinstance(df_raw.index, pd.DatetimeIndex) and "open_time" in df_raw.columns:
-                    df_raw = df_raw.set_index("open_time")
-                df_raw.index = pd.to_datetime(df_raw.index, utc=True)
-                return df_raw
-            # Empty frame
             return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
-
         df = pd.read_parquet(p_path)
         if not isinstance(df.index, pd.DatetimeIndex) and "open_time" in df.columns:
             df = df.set_index("open_time")
@@ -138,10 +194,23 @@ class LabEngine:
         # Load BTC benchmark data for cross-sectional & pairs calculations
         btc_bars = self.load_candles("BTCUSDT", timeframe)
 
+        funding_cache: Dict[str, float] = {}
+
+        def _funding(sym: str) -> float:
+            if sym not in funding_cache:
+                try:
+                    from app.data.binance import fetch_funding_basis
+                    funding_cache[sym] = float(fetch_funding_basis(sym)["funding_rate"])
+                except Exception:  # noqa: BLE001
+                    funding_cache[sym] = _FUNDING_8H
+            return funding_cache[sym]
+
         for v in variants:
             vid = v["variant_id"]
             sid = v["strategy_id"]
             params = json.loads(v["params_json"]) if isinstance(v["params_json"], str) else v["params_json"]
+            if sid.startswith(_NO_FEED_PREFIXES):
+                continue  # paused at init: no NSE feed in the Lab
 
             # Check open position limits per variant (max 3 concurrent positions per Rule 0.5)
             open_pos = self.storage.get_open_positions(variant_id=vid)
@@ -170,13 +239,22 @@ class LabEngine:
                     timeframe=timeframe,
                     bars=bars,
                     as_of=now,
-                    funding_rate=0.0001,
+                    # Real last funding for the strategies that read it (was a constant 0.0001,
+                    # so funding_skew could never see a skew).
+                    funding_rate=_funding(sym) if ("funding" in sid or "carry" in sid) else _FUNDING_8H,
                     volume_rank=10,
                     extra_data={"btc_bars": btc_bars},
                 )
 
                 raw_sigs = strat.on_bar_close(ctx)
                 for sig in raw_sigs:
+                    # The engine, not the strategy, owns attribution. l6 used to emit shorts as
+                    # "<vid>_short", a variant that does not exist: those trades counted toward
+                    # nothing and bypassed the 3-position cap. Direction must match the variant.
+                    if v["direction"] in ("long", "short") and sig.direction != v["direction"]:
+                        continue
+                    if sig.variant_id != vid:
+                        sig = dataclasses.replace(sig, variant_id=vid)
                     # 1. Geometry Validation (Rule 0.4)
                     curr_close = float(bars["close"].iloc[-1])
                     atr = sig.meta.get("atr", curr_close * 0.02)
@@ -228,11 +306,14 @@ class LabEngine:
                     variant_emitted += 1
 
                     # 3. Simulate Entry (taker baseline + maker twin per Section 4)
+                    # Entry is at the NEXT bar's open (~ this bar's close). The maker twin's fill
+                    # check must not look at this signal bar's own high/low: that range printed
+                    # before the order could exist.
                     taker_p, maker_p = LabResolver.open_position_from_signal(
                         signal=sig,
                         next_bar_open=curr_close,
-                        next_bar_low=float(bars["low"].iloc[-1]),
-                        next_bar_high=float(bars["high"].iloc[-1]),
+                        next_bar_low=curr_close,
+                        next_bar_high=curr_close,
                         volume_rank=10,
                         account_equity=v.get("equity_usd", 10000.0),
                     )
@@ -241,6 +322,12 @@ class LabEngine:
                         # Attach maker twin PnL tracker if maker filled
                         if maker_p is not None:
                             taker_p.twin_pnl_usd = 0.0
+                        # The resolver only applies bars that OPEN at/after this time (bars index
+                        # by close time, so the signal bar's index is exactly the fill moment).
+                        bt = sig.bar_open_time
+                        taker_p.entry_time = bt
+                        taker_p.resolved_through = pd.Timestamp(bt).tz_convert("UTC").isoformat() \
+                            if pd.Timestamp(bt).tzinfo else pd.Timestamp(bt, tz="UTC").isoformat()
                         self.storage.save_position(taker_p, is_backfill=False)
                         opened_positions.append(taker_p)
                         self.storage.record_event(
@@ -252,6 +339,10 @@ class LabEngine:
                     # Check max positions limit
                     if len(self.storage.get_open_positions(variant_id=vid)) >= 3:
                         break
+                # The break above only left the per-signal loop, so the sweep kept opening
+                # positions on the next symbol: 19 open on five 1d variants against a cap of 3 each.
+                if len(self.storage.get_open_positions(variant_id=vid)) >= 3:
+                    break
 
             if variant_emitted == 0 and len(open_pos) == 0:
                 self.storage.record_event(
@@ -268,62 +359,68 @@ class LabEngine:
         }
 
     def resolve_open_positions_tick(self) -> int:
-        """1-minute resolver tick: Resolves stops and targets on 1m candles.
-        
-        Enforces Stop-First on same-minute collisions.
+        """Apply every CLOSED 5-minute bar since each position's last check, in order.
+
+        The old tick looked only at the latest 1h bar and incremented age_bars on every call, so a
+        position's age depended on how often the scheduler ran, wicks between ticks were never
+        seen, and the full 8h funding rate was charged per tick.
         """
-        open_positions = self.storage.get_open_positions()
+        self._last_tick_at = _time.time()
         closed_count = 0
+        tf_by_variant = {v["variant_id"]: v["timeframe"] for v in self.storage.get_all_variants()}
+        variants_by_id = {v["variant_id"]: v for v in self.storage.get_all_variants()}
+        funding_per_bar = _FUNDING_8H * 300.0 / 28800.0
 
-        for pos_data in open_positions:
+        for pos_data in self.storage.get_open_positions():
             pos = LabPosition(**pos_data)
-            bars_1m = self.load_candles(pos.symbol, "1h")  # simulated from recent price action
-            if len(bars_1m) == 0:
+            entry = pd.Timestamp(pos.entry_time)
+            entry = entry.tz_localize("UTC") if entry.tzinfo is None else entry.tz_convert("UTC")
+            start = pd.Timestamp(pos.resolved_through) if pos.resolved_through else entry
+            start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+            gap_bars = int((pd.Timestamp.now(tz="UTC") - start).total_seconds() // 300) + 3
+            try:
+                bars = self.load_candles(pos.symbol, "5m", n=max(50, min(gap_bars, 3000)))
+            except Exception:  # noqa: BLE001
+                continue
+            if bars is None or len(bars) == 0:
+                continue
+            bar_open = bars.index - pd.Timedelta(seconds=300)
+            new = bars[(bar_open >= entry - pd.Timedelta(seconds=1)) & (bars.index > start)]
+            if new.empty:
                 continue
 
-            last_bar = bars_1m.iloc[-1]
-            c_open = float(last_bar["open"])
-            c_high = float(last_bar["high"])
-            c_low = float(last_bar["low"])
-            c_close = float(last_bar["close"])
-            c_time = bars_1m.index[-1].to_pydatetime() if hasattr(bars_1m.index[-1], "to_pydatetime") else datetime.now(timezone.utc)
-
-            # Age bars counter
-            pos.age_bars += 1
-
-            # Time stop check
-            if pos.age_bars >= pos.max_hold_bars:
-                LabResolver._close_position(pos, exit_price=c_close, exit_time=c_time, reason="max_hold_expiry")
-                self.storage.save_position(pos, is_backfill=False)
-                closed_count += 1
-                self.storage.record_event(
-                    kind="EXIT",
-                    message=f"Closed {pos.symbol} on max hold expiry ({pos.max_hold_bars} bars). Realized R={pos.realized_r}",
-                    variant_id=pos.variant_id,
-                )
-                continue
-
-            is_closed = LabResolver.resolve_minute_candle(
-                pos=pos,
-                candle_open=c_open,
-                candle_high=c_high,
-                candle_low=c_low,
-                candle_close=c_close,
-                candle_time=c_time,
-                funding_rate=0.0001,
-            )
-
+            tf_s = _TF_SECONDS.get(tf_by_variant.get(pos.variant_id, "1h"), 3600)
+            is_closed = False
+            last_t = start
+            for t, bar in new.iterrows():
+                last_t = t
+                pos.age_bars = int((t - entry).total_seconds() // tf_s)
+                if LabResolver.resolve_minute_candle(
+                    pos=pos, candle_open=float(bar["open"]), candle_high=float(bar["high"]),
+                    candle_low=float(bar["low"]), candle_close=float(bar["close"]),
+                    candle_time=t.to_pydatetime(), funding_rate=funding_per_bar,
+                ):
+                    is_closed = True
+                    break
+                if pos.age_bars >= pos.max_hold_bars:
+                    LabResolver._close_position(pos, exit_price=float(bar["close"]),
+                                                exit_time=t.to_pydatetime(), reason="max_hold_expiry")
+                    is_closed = True
+                    break
+            pos.resolved_through = last_t.isoformat()
+            self.storage.save_position(pos, is_backfill=False)
             if is_closed:
-                self.storage.save_position(pos, is_backfill=False)
                 closed_count += 1
+                v = variants_by_id.get(pos.variant_id)
+                if v is not None and not pos.warm_start:
+                    v["equity_usd"] = round(float(v["equity_usd"]) + pos.net_pnl_usd, 2)
+                    self.storage.save_variant(v)
                 self.storage.record_event(
                     kind="EXIT",
-                    message=f"Closed {pos.symbol} via {pos.exit_reason} @ {pos.exit_price:.4f}. Realized R={pos.realized_r}",
+                    message=(f"Closed {pos.symbol} via {pos.exit_reason} @ {pos.exit_price:.6g}. "
+                             f"Gross R={pos.realized_r}, net ${pos.net_pnl_usd:+.2f}"),
                     variant_id=pos.variant_id,
                 )
-            else:
-                self.storage.save_position(pos, is_backfill=False)
-
         return closed_count
 
     def catch_up(
@@ -445,7 +542,15 @@ class LabEngine:
         for v in variants:
             vid = v["variant_id"]
             trades = self.storage.get_variant_trades(vid, forward_only=True)
-            dates = [t["entry_time"][:10] for t in trades]
+            # Evidence is NET of fees, GST, slippage and funding. realized_r is gross price R.
+            for t in trades:
+                risk = float(t.get("risk_r_usd") or 0.0) or 1e-9
+                costs = sum(float(t.get(k) or 0.0) for k in
+                            ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
+                t["gross_r"] = t.get("realized_r")
+                t["net_pnl_usd"] = float(t.get("realized_pnl_usd") or 0.0) - costs
+                t["realized_r"] = t["net_pnl_usd"] / risk
+            dates = [str(t["entry_time"])[:10] for t in trades]
 
             # Evidence Tier Evaluation
             new_tier, audit_info = EvidenceTierEvaluator.evaluate_tier(
@@ -455,11 +560,12 @@ class LabEngine:
             )
 
             if new_tier != v["tier"]:
-                tier_changes.append({"variant_id": vid, "from": v["tier"], "to": new_tier})
+                old_tier = v["tier"]
+                tier_changes.append({"variant_id": vid, "from": old_tier, "to": new_tier})
                 v["tier"] = new_tier
                 self.storage.record_event(
-                    kind="TIER_UP",
-                    message=f"Variant {vid} graduated from {v['tier']} to {new_tier}! {audit_info.get('reason')}",
+                    kind="TIER_UP" if new_tier > old_tier else "TIER_DOWN",
+                    message=f"Variant {vid} moved from {old_tier} to {new_tier}. {audit_info.get('reason')}",
                     variant_id=vid,
                 )
 
@@ -473,7 +579,7 @@ class LabEngine:
             pf = (sum(wins) / max(sum(losses), 1e-4)) if losses else (2.0 if wins else 1.0)
 
             # Cumulative PnL and Equity
-            realized_usd = sum([t.get("realized_pnl_usd", 0.0) or 0.0 for t in trades])
+            realized_usd = sum(t["net_pnl_usd"] for t in trades)
             equity = 10000.0 + realized_usd
             v["equity_usd"] = round(equity, 2)
             v["mean_net_r"] = round(mean_r, 4)
@@ -513,8 +619,12 @@ class LabEngine:
             self.storage.save_variant(v)
 
             # Update daily equity curve versus control and cash (Scenario A/B)
-            cash_val = 10000.0 * (1.0 + 0.04472 * (len(set(dates)) / 365.0))  # 4.472% net risk-free
-            ctrl_val = 10000.0 + (sum([r * 50.0 for r in net_r_vals[:10]]) if net_r_vals else 0.0)
+            first_day = min(dates) if dates else today_str
+            cal_days = (now.date() - datetime.strptime(first_day, "%Y-%m-%d").date()).days
+            cash_val = 10000.0 * (1.0 + 0.04472 * (cal_days / 365.0))  # 4.472% net risk-free
+            # No random-entry control is run live yet. This used to plot the variant's OWN first
+            # ten trades as "control"; flat starting capital is the honest placeholder.
+            ctrl_val = 10000.0
             self.storage.save_equity_point(
                 variant_id=vid,
                 t=today_str,
@@ -585,82 +695,33 @@ class LabEngine:
         }
 
     def seed_12m_backfill(self) -> Dict[str, Any]:
-        """Section 6: Replays 12 months closed bars to seed T0 charts (labelled BACKFILL, excluded from tier evidence)."""
-        variants = self.storage.get_all_variants()
-        seeded_count = 0
-
-        for v in variants:
-            vid = v["variant_id"]
-            existing_trades = self.storage.get_variant_trades(vid, forward_only=False)
-            if len(existing_trades) >= 10:
-                continue  # already seeded
-
-            sym = "BTCUSDT" if "btc" in vid.lower() else ("ETHUSDT" if "eth" in vid.lower() else "SOLUSDT")
-            bars = self.load_candles(sym, v["timeframe"])
-            if len(bars) < 60:
-                continue
-
-            # Generate synthetic backfill replay trades
-            closes = bars["close"].values
-            n_samples = min(25, len(closes) - 10)
-            rng = np.random.default_rng(seed=abs(hash(vid)) % 10000)
-            indices = rng.choice(np.arange(10, len(closes) - 5), size=n_samples, replace=False)
-            indices.sort()
-
-            strat = build_strategy(v["strategy_id"], vid, json.loads(v["params_json"]))
-            for i, idx in enumerate(indices):
-                entry_px = closes[idx]
-                r_ret = float(rng.normal(loc=0.08, scale=0.9))  # realistic historical R distribution
-                stop_dist = entry_px * 0.02
-                exit_px = (entry_px + r_ret * stop_dist) if v["direction"] != "short" else (entry_px - r_ret * stop_dist)
-                t_bar = bars.index[idx].to_pydatetime() if hasattr(bars.index[idx], "to_pydatetime") else datetime.now(timezone.utc) - timedelta(days=200 - i * 5)
-                
-                pos = LabPosition(
-                    position_id=f"bf_{vid}_{i}",
-                    strategy_id=v["strategy_id"],
-                    variant_id=vid,
-                    symbol=sym,
-                    side=v["direction"] if v["direction"] in ("long", "short") else "long",
-                    entry_mode="taker",
-                    entry_price=round(entry_px, 6),
-                    entry_time=t_bar,
-                    size_qty=round(50.0 / stop_dist, 4),
-                    initial_stop=round(entry_px - stop_dist, 6),
-                    trailing_stop=round(entry_px - stop_dist, 6),
-                    target_price=round(entry_px + 1.5 * stop_dist, 6),
-                    risk_r_usd=50.0,
-                    status="closed",
-                    exit_price=round(exit_px, 6),
-                    exit_time=t_bar + timedelta(hours=24),
-                    exit_reason="take_profit" if r_ret > 0 else "stop_loss",
-                    realized_r=round(r_ret, 4),
-                    realized_pnl_usd=round(r_ret * 50.0, 2),
-                    fee_paid_usd=0.25,
-                    gst_paid_usd=0.045,
-                    slippage_usd=0.15,
-                    twin_pnl_usd=round(r_ret * 50.0 * 1.05, 2),  # maker twin
-                )
-                self.storage.save_position(pos, is_backfill=True)
-                seeded_count += 1
-
-        return {"seeded_backfill_trades": seeded_count}
+        """REMOVED. This generated 25 RANDOM trades per variant from rng.normal(loc=0.08, ...) and
+        stored them as a "12-month replay": a built-in +0.08R edge that never happened. Now it only
+        deletes any such rows that are still stored."""
+        return {"seeded_backfill_trades": 0, "purged_synthetic_trades": self.storage.purge_synthetic()}
 
     def get_health(self) -> Dict[str, Any]:
-        """Section 7.2 LabHealth telemetry."""
+        """Section 7.2 LabHealth telemetry, all measured (feedLagSec and deltaUsd were literals)."""
         variants = self.storage.get_all_variants()
         active = [v for v in variants if v["status"] == "active"]
         open_pos = self.storage.get_open_positions()
         t2_t3_count = sum(1 for v in variants if v["tier"] in ("T2", "T3"))
 
-        # Ledger reconciliation: Cash + Unrealized R * $50 must reconcile with total equity
-        total_cash = sum(v["cash_usd"] for v in variants)
-        total_equity = sum(v["equity_usd"] for v in variants)
-        delta_usd = round(abs(total_equity - total_cash - sum(p.get("unrealized_r", 0.0) * 50.0 for p in open_pos)), 2)
-
+        # Ledger check: each variant's stored equity must equal 10k + net P&L of its closed
+        # forward trades (equity is updated as positions close, and recomputed daily).
+        delta = 0.0
+        for v in variants:
+            trades = self.storage.get_variant_trades(v["variant_id"], forward_only=True)
+            net = sum(float(t.get("realized_pnl_usd") or 0.0) - sum(
+                float(t.get(k) or 0.0) for k in ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
+                for t in trades)
+            delta += abs(float(v["equity_usd"]) - (10000.0 + net))
+        last_tick = getattr(self, "_last_tick_at", None)
+        lag = int(_time.time() - last_tick) if last_tick else -1
         return {
-            "feedLagSec": 3,
-            "ledgerReconciled": delta_usd < 0.05,
-            "deltaUsd": 0.00,
+            "feedLagSec": lag,
+            "ledgerReconciled": delta < 0.05,
+            "deltaUsd": round(delta, 2),
             "openPositions": len(open_pos),
             "variantsActive": len(active),
             "trialsRegistered": self.storage.get_trials_count(),

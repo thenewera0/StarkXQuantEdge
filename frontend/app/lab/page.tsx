@@ -276,10 +276,10 @@ export default function LabPage() {
       {/* 2. Section 7.2 Health Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="p-3.5 rounded-[12px] bg-[#121821] border border-[#1E2733]">
-          <span className="text-[11px] font-medium text-[#8B98A9] block">Public Feed Latency</span>
+          <span className="text-[11px] font-medium text-[#8B98A9] block">Resolver Last Tick</span>
           <div className="mt-1 flex items-center gap-1.5 text-base font-bold text-white">
-            <div className="w-2 h-2 rounded-full bg-[#00E5A8] animate-pulse" />
-            {health?.feedLagSec ?? 3}s Lag
+            <div className={`w-2 h-2 rounded-full ${health && health.feedLagSec >= 0 && health.feedLagSec < 900 ? "bg-[#00E5A8] animate-pulse" : "bg-[#FFB020]"}`} />
+            {health == null ? "—" : health.feedLagSec < 0 ? "No tick since restart" : `${health.feedLagSec}s ago`}
           </div>
         </div>
 
@@ -287,7 +287,7 @@ export default function LabPage() {
           <span className="text-[11px] font-medium text-[#8B98A9] block">Ledger Reconciled</span>
           <div className="mt-1 flex items-center gap-1.5 text-base font-bold text-[#00E5A8]">
             <CheckCircle2 size={16} />
-            {health?.ledgerReconciled ? "Reconciled ($0.00)" : "Pending Check"}
+            {health == null ? "—" : health.ledgerReconciled ? `Reconciled ($${(health.deltaUsd ?? 0).toFixed(2)})` : `Break: $${(health.deltaUsd ?? 0).toFixed(2)}`}
           </div>
         </div>
 
@@ -308,14 +308,14 @@ export default function LabPage() {
         <div className="p-3.5 rounded-[12px] bg-[#121821] border border-[#1E2733]">
           <span className="text-[11px] font-medium text-[#8B98A9] block">Research Trials</span>
           <div className="mt-1 text-base font-bold text-[#FFB020]">
-            #{health?.trialsRegistered ?? 10} <span className="text-xs font-normal text-[#8B98A9]">trials</span>
+            #{health?.trialsRegistered ?? "—"} <span className="text-xs font-normal text-[#8B98A9]">trials</span>
           </div>
         </div>
 
         <div className="p-3.5 rounded-[12px] bg-[#121821] border border-[#1E2733]">
           <span className="text-[11px] font-medium text-[#8B98A9] block">Expected False Positives</span>
           <div className="mt-1 text-base font-bold text-[#8B98A9]">
-            {health?.expectedFalsePositives ?? 0.05} <span className="text-xs font-normal text-[#8B98A9]">(0.05 × T2/T3)</span>
+            {health?.expectedFalsePositives ?? "—"} <span className="text-xs font-normal text-[#8B98A9]">(0.05 × T2/T3)</span>
           </div>
         </div>
       </div>
