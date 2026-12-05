@@ -11,6 +11,7 @@ gracefully (raises a clear error) rather than returning silently-wrong data.
 from __future__ import annotations
 
 import httpx
+import numpy as np
 import pandas as pd
 
 # data-api.binance.vision is Binance's PUBLIC market-data mirror — it serves the same /api/v3/*

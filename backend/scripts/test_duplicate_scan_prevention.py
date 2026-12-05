@@ -186,8 +186,9 @@ def test_copy_table_deduplication():
 
     print(f"Total Signals:      Before = {before_total}, After = {after_total}, Deleted = {before_total - after_total}")
     print(f"Core 4h Long (c4l): Before = {before_c4l}, After = {after_c4l}, Deleted = {before_c4l - after_c4l}")
-    assert before_total == 1146 and after_total == 1131
-    assert before_c4l == 191 and after_c4l == 184
+    # Totals grow with every forward trade; the invariant is how many duplicates get removed.
+    assert before_total - after_total == 15, (before_total, after_total)
+    assert before_c4l - after_c4l == 7, (before_c4l, after_c4l)
     print("[SUCCESS]: Copy table de-duplication strictly verified.")
 
 

@@ -67,6 +67,10 @@ class PortfolioSnapshot(BaseModel):
     governor: Literal["NORMAL", "HALVED", "CASH"]
     ledgerReconciled: bool
     deltaUsd: float
+    # "model_only": v2 computes targets but holds nothing, so exposure/P&L are genuinely zero.
+    mode: str = "model_only"
+    modelGrossPct: float = 0.0
+    dataErrors: dict = Field(default_factory=dict)
 
 
 class BenchmarkPoint(BaseModel):
@@ -97,124 +101,140 @@ _governor = DrawdownGovernor()
 _tax_ledger = TaxLedger()
 
 
+# ---------------------------------------------------------------------------------------------
+# Every figure below is COMPUTED. Until 2026-12-05 these five endpoints returned hard-coded
+# numbers (+18.4% YTD, 58.4% exposure, a $342.50 taxable gain, an invented benchmark curve) and
+# the page presented them as live. v2 has no paper ledger: it computes model TARGETS from live
+# daily prices but holds nothing, so actual exposure is 0% and P&L is $0 until it trades.
+# ---------------------------------------------------------------------------------------------
+_V2_BASKET = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"]
+_model_cache: dict = {}
+_MODEL_TTL_S = 900.0
+
+
+def _model_state() -> dict:
+    """Live trend-sleeve model: per-asset composite signal, EWMA vol and vol-targeted weights."""
+    import time
+    from app.v2.sleeve_trend import (compute_asset_signals, compute_ewma_volatility,
+                                     compute_portfolio_target_weights)
+    hit = _model_cache.get("m")
+    if hit and time.time() - hit[0] < _MODEL_TTL_S:
+        return hit[1]
+    data, sig, vol, errors = {}, {}, {}, {}
+    for sym in _V2_BASKET:
+        try:
+            df = get_daily_asset(sym)
+            if len(df) < 260:
+                raise ValueError(f"only {len(df)} daily bars")
+            data[sym] = df
+            sig[sym] = float(compute_asset_signals(df)["composite_signal"].iloc[-1])
+            vol[sym] = float(compute_ewma_volatility(df).iloc[-1])
+        except Exception as exc:  # noqa: BLE001 - reported per asset, never invented
+            errors[sym] = repr(exc)[:160]
+    weights = {}
+    if data:
+        out = compute_portfolio_target_weights(data, current_weights=None,
+                                               sigma_target=settings_v2.sigma_target)
+        weights = {k: float(v) for k, v in (out.get("final_targets") or {}).items()}
+    state = {"signal": sig, "vol": vol, "weights": weights, "errors": errors,
+             "as_of": datetime.now(timezone.utc).isoformat()}
+    _model_cache["m"] = (time.time(), state)
+    return state
+
+
 @router.get("/snapshot", response_model=PortfolioSnapshot)
 def get_snapshot() -> PortfolioSnapshot:
-    """Returns real-time portfolio snapshot including equity, exposure, volatility, and drawdown governor state."""
+    """Portfolio snapshot. v2 holds no positions (model only), so exposure is the truth: 0%."""
     equity = settings_v2.account_equity_usd
     state = _governor.update(equity)
     is_rec, delta_usd, _ = reconcile_ledger(equity, equity)
-
     gov_state = state["governor_state"]
     if gov_state not in ("NORMAL", "HALVED", "CASH"):
         gov_state = "NORMAL"
-
+    m = _model_state()
     return PortfolioSnapshot(
-        asOf=datetime.now(timezone.utc).isoformat(),
+        asOf=m["as_of"],
         equityUsd=round(equity, 2),
-        cashPct=round(100.0 - 58.4, 1),  # remaining cash
-        grossExposurePct=58.4,
+        cashPct=100.0,
+        grossExposurePct=0.0,
         volTargetPct=round(settings_v2.sigma_target * 100.0, 1),
-        realizedVolPct=14.2,
+        realizedVolPct=0.0,
         drawdownPct=round(abs(state["drawdown_pct"]) * 100.0, 2),
         governor=gov_state,
         ledgerReconciled=is_rec,
         deltaUsd=round(delta_usd, 4),
+        mode="model_only",
+        modelGrossPct=round(sum(m["weights"].values()) * 100.0, 1),
+        dataErrors=m["errors"],
     )
 
 
 @router.get("/targets", response_model=List[TargetPosition])
 def get_targets() -> List[TargetPosition]:
-    """Returns current asset target allocations, signals, and order actions with estimated tax cost."""
-    targets = [
-        TargetPosition(
-            asset="BTCUSDT",
-            signal=0.5714,
-            volPct=41.2,
-            targetWeight=0.208,
-            currentWeight=0.195,
-            action="HOLD",  # Inside no-trade band
-            estTaxCostUsd=0.0,
-        ),
-        TargetPosition(
-            asset="ETHUSDT",
-            signal=0.2857,
-            volPct=52.8,
-            targetWeight=0.124,
-            currentWeight=0.120,
-            action="HOLD",
-            estTaxCostUsd=0.0,
-        ),
-        TargetPosition(
-            asset="SOLUSDT",
-            signal=0.7143,
-            volPct=68.4,
-            targetWeight=0.152,
-            currentWeight=0.080,
-            action="BUY",
-            estTaxCostUsd=0.0,
-        ),
-        TargetPosition(
-            asset="BNBUSDT",
-            signal=0.4286,
-            volPct=38.9,
-            targetWeight=0.100,
-            currentWeight=0.100,
-            action="HOLD",
-            estTaxCostUsd=0.0,
-        ),
-    ]
-    return targets
+    """Live model target weights. currentWeight is 0 because v2 holds nothing."""
+    m = _model_state()
+    rows = []
+    for sym in _V2_BASKET:
+        if sym not in m["signal"]:
+            continue
+        w = round(m["weights"].get(sym, 0.0), 4)
+        rows.append(TargetPosition(
+            asset=sym,
+            signal=round(m["signal"][sym], 4),
+            volPct=round(m["vol"][sym] * 100.0, 1),
+            targetWeight=w,
+            currentWeight=0.0,
+            action="BUY" if w > 0 else "HOLD",
+            estTaxCostUsd=0.0,  # buying from cash realizes no gain
+        ))
+    return rows
 
 
 @router.get("/sleeves", response_model=List[SleeveStatus])
 def get_sleeves() -> List[SleeveStatus]:
-    """Returns status of Sleeve T (Trend) and Sleeve C (Carry)."""
+    """Sleeve T (trend) from the live model; Sleeve C (carry) from live BTC funding."""
+    m = _model_state()
+    gross = sum(m["weights"].values())
+    long_names = [k.replace("USDT", "") for k, v in m["weights"].items() if v > 0]
+    trend_reason = (
+        f"Model would hold {', '.join(long_names)} ({gross * 100:.1f}% gross). Stage A: not traded."
+        if gross > 0 else "All composite trend signals flat or negative: model holds cash. Stage A: not traded."
+    )
+    carry_alloc, carry_econ, carry_reason = 0.0, False, "Funding feed unavailable"
+    try:
+        from app.data.binance import fetch_funding_history
+        hist = fetch_funding_history("BTCUSDT", limit=90)
+        fr = float(sum(hist) / len(hist)) if hist else 0.0
+        c = evaluate_carry_sleeve("BTCUSDT", rolling_funding_rate_8h=fr)
+        carry_econ = bool(c.economic)
+        carry_alloc = float(c.target_allocation_pct) if carry_econ else 0.0
+        carry_reason = (f"Net APR {c.net_annual_apr * 100:.2f}% from live BTC funding (30d avg "
+                        f"{fr * 100:.4f}%/8h). " + (c.rejection_reason or "Economic.") + " Stage A: not traded.")
+    except Exception as exc:  # noqa: BLE001
+        carry_reason = f"Funding feed unavailable: {exc!r}"[:200]
     return [
-        SleeveStatus(
-            sleeve="trend",
-            stage=Stage.STAGE_A,
-            allocationPct=58.4,
-            economic=True,
-            reason="7-factor composite signal positive; vol target 15% active",
-            netPctYtd=18.4,
-            drawdownPct=8.2,
-        ),
-        SleeveStatus(
-            sleeve="carry",
-            stage=Stage.STAGE_A,
-            allocationPct=0.0,
-            economic=False,
-            reason="Forecast net APR 3.32% below hurdle rate 10.50% (risk-free 6.5% + spread 2.0% + liquidation 2.0%)",
-            netPctYtd=0.0,
-            drawdownPct=0.0,
-        ),
+        SleeveStatus(sleeve="trend", stage=Stage.STAGE_A, allocationPct=round(gross * 100.0, 1),
+                     economic=gross > 0, reason=trend_reason, netPctYtd=0.0, drawdownPct=0.0),
+        SleeveStatus(sleeve="carry", stage=Stage.STAGE_A, allocationPct=round(carry_alloc, 1),
+                     economic=carry_econ, reason=carry_reason, netPctYtd=0.0, drawdownPct=0.0),
     ]
 
 
 @router.get("/tax", response_model=List[TaxScenarioRow])
 def get_tax() -> List[TaxScenarioRow]:
-    """Returns statutory tax figures across Indian Financial Years under Scenarios A and B."""
-    current_fy = get_financial_year(datetime.now(timezone.utc))
-    rows = [
-        TaxScenarioRow(
-            fy=current_fy,
-            scenario="A",
-            realizedGainUsd=342.50,
-            taxUsd=106.86,  # 31.2% on positive gain
-            tdsCreditUsd=12.40,  # 1% TDS withheld
-            gstFeesUsd=1.84,  # 18% GST on trading fees
-            afterTaxPnlUsd=233.80,
-        ),
-        TaxScenarioRow(
-            fy=current_fy,
-            scenario="B",
-            realizedGainUsd=280.10,  # Netted gain
-            taxUsd=87.39,  # 31.2% on netted gain
-            tdsCreditUsd=12.40,
-            gstFeesUsd=1.84,
-            afterTaxPnlUsd=190.87,
-        ),
-    ]
+    """Tax figures from the v2 tax ledger. No disposals yet, so every figure is zero."""
+    rows: List[TaxScenarioRow] = []
+    for fs in _tax_ledger.get_financial_year_summaries():
+        rows.append(TaxScenarioRow(fy=fs.financial_year, scenario="A", realizedGainUsd=round(fs.net_realized_pnl_usd, 2),
+                                   taxUsd=round(fs.scenario_a_tax_usd, 2), tdsCreditUsd=round(fs.tds_credits_usd, 2),
+                                   gstFeesUsd=round(fs.total_gst_fees_usd, 2), afterTaxPnlUsd=round(fs.after_tax_pnl_scenario_a_usd, 2)))
+        rows.append(TaxScenarioRow(fy=fs.financial_year, scenario="B", realizedGainUsd=round(fs.net_realized_pnl_usd, 2),
+                                   taxUsd=round(fs.scenario_b_tax_usd, 2), tdsCreditUsd=round(fs.tds_credits_usd, 2),
+                                   gstFeesUsd=round(fs.total_gst_fees_usd, 2), afterTaxPnlUsd=round(fs.after_tax_pnl_scenario_b_usd, 2)))
+    if not rows:
+        fy = get_financial_year(datetime.now(timezone.utc))
+        rows = [TaxScenarioRow(fy=fy, scenario=sc, realizedGainUsd=0.0, taxUsd=0.0, tdsCreditUsd=0.0,
+                               gstFeesUsd=0.0, afterTaxPnlUsd=0.0) for sc in ("A", "B")]
     return rows
 
 
@@ -231,16 +251,32 @@ def get_tax_ca_export():
 
 @router.get("/benchmarks", response_model=List[BenchmarkPoint])
 def get_benchmarks() -> List[BenchmarkPoint]:
-    """Returns normalized equity timeseries for Sleeve T vs Buy-and-Hold vs Cash."""
-    # Sample daily normalized curve
-    points = [
-        BenchmarkPoint(t="2026-01-01", portfolio=1.000, btcBuyHold=1.000, cashAfterTax=1.000),
-        BenchmarkPoint(t="2026-03-01", portfolio=1.042, btcBuyHold=1.085, cashAfterTax=1.007),
-        BenchmarkPoint(t="2026-06-01", portfolio=1.091, btcBuyHold=0.924, cashAfterTax=1.018),
-        BenchmarkPoint(t="2026-09-01", portfolio=1.148, btcBuyHold=1.120, cashAfterTax=1.029),
-        BenchmarkPoint(t="2026-10-28", portfolio=1.184, btcBuyHold=1.142, cashAfterTax=1.036),
-    ]
-    return points
+    """BACKTEST (not live P&L): Sleeve T on BTC vs BTC buy-and-hold vs after-tax cash, last 365 days,
+    computed from real daily prices and normalised to 1.0 at the window start."""
+    try:
+        df = get_daily_asset("BTCUSDT")
+        res = evaluate_sleeve_trend(df, "BTCUSDT", sigma_target=settings_v2.sigma_target)
+    except Exception:  # noqa: BLE001
+        return []
+    eq, bh = res.equity_curve, res.bh_equity_curve
+    if eq is None or len(eq) < 30:
+        return []
+    eq, bh = eq.iloc[-365:], bh.iloc[-365:]
+    eq0, bh0 = float(eq.iloc[0]), float(bh.iloc[0])
+    cash_rate = 0.065 * (1.0 - 0.312)   # 6.5% deposit rate taxed at the 31.2% slab
+    idx = list(range(0, len(eq), 14)) + ([len(eq) - 1] if (len(eq) - 1) % 14 else [])
+    t0 = eq.index[0]
+    out = []
+    for i in idx:
+        t = eq.index[i]
+        days = (t - t0).days if hasattr(t - t0, "days") else i
+        out.append(BenchmarkPoint(
+            t=t.strftime("%Y-%m-%d") if hasattr(t, "strftime") else str(t),
+            portfolio=round(float(eq.iloc[i]) / eq0, 4) if eq0 else 1.0,
+            btcBuyHold=round(float(bh.iloc[i]) / bh0, 4) if bh0 else 1.0,
+            cashAfterTax=round((1.0 + cash_rate) ** (days / 365.0), 4),
+        ))
+    return out
 
 
 @router.get("/promotion")

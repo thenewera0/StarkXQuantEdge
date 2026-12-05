@@ -88,12 +88,13 @@ check("flash floor > scan floor > hold floor",
       universe.MIN_VOLUME_FLASH > universe.MIN_VOLUME_SCAN > universe.MIN_VOLUME_HOLD,
       "a faster strategy is allowed into thinner books than a slower one")
 
-print("\n=== 5. Scanner sweeps several classes, interleaved ===")
+print("\n=== 5. Core scanner sweeps crypto only (crypto 4h longs are the only measured edge) ===")
 sweep = scanner.scan_universe()
-check("sweep spans >= 4 asset classes", len(sweep) >= 4, f"only {list(sweep)}")
-check("sweep is materially wider than the old 28 crypto pairs",
-      sum(len(v) for v in sweep.values()) >= 100,
-      f"only {sum(len(v) for v in sweep.values())} symbols")
+check("sweep is crypto-only while _SCAN_CATEGORIES is empty",
+      set(sweep) == {"crypto"} if not scanner._SCAN_CATEGORIES else len(sweep) >= 1, f"got {list(sweep)}")
+check("crypto sweep is wider than the 14-pair static fallback",
+      len(sweep.get("crypto", [])) > len(scanner.POPULAR["crypto"]),
+      f"only {len(sweep.get('crypto', []))} symbols")
 check("non-crypto classes skip the 1h bar",
       all("1h" not in scanner.SCAN_INTERVALS.get(m, []) for m in sweep if m != "crypto"),
       "an hourly bar on a market that closes overnight spans a session gap")

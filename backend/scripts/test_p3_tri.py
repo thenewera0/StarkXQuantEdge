@@ -46,6 +46,8 @@ net3 = arb._cycle_net(cyc3, rate3) if cyc3 else None
 check("mispriced cycle net > 0 after fees", net3 is not None and net3 > 0)
 
 print("== triangular_scan (mocked tickers) ==")
+from app.config import settings as _st
+_st.arb_triangular_enabled = True  # disabled in prod (no edge at retail costs); the scanner logic is still tested
 with m.patch.object(arb, "fetch_book_tickers", return_value=tickers), \
      m.patch.object(arb, "_log_triangular", return_value=None):
     res = arb.triangular_scan()

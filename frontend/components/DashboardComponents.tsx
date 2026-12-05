@@ -7,6 +7,9 @@ import {
   fetchRecent, 
   fetchStats,
   fetchLabHealth,
+  fetchScannerStatus,
+  describeScanner,
+  type ScannerStatus,
   type Performance, 
   type Summary, 
   type RecentSignal,
@@ -29,23 +32,29 @@ export function MetricCards() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [labHealth, setLabHealth] = useState<LabHealth | null>(null);
+  const [scan, setScan] = useState<ScannerStatus | null>(null);
   
   useEffect(() => {
     fetchPerformance(1000).then(setPerf).catch(() => {});
     fetchSummary(1000).then(setSummary).catch(() => {});
     fetchStats().then(setStats).catch(() => {});
     fetchLabHealth().then(setLabHealth).catch(() => {});
+    fetchScannerStatus().then(setScan).catch(() => {});
   }, []);
 
   const totalRealizedPnl = perf?.combined?.realized_pnl_usd || 0;
   const totalPnl = perf?.combined?.total_pnl_usd || 0;
   const activeSignals = perf?.combined?.open_trades || 0;
   
-  const hitRate = stats?.hit_rate ? (stats.hit_rate * 100).toFixed(1) : "0.0";
+  // Same definition as the ledger card (dollar-positive trades), so the page shows ONE win rate.
+  const hr = perf?.combined?.hit_rate ?? stats?.hit_rate ?? null;
+  const hitRate = hr != null ? (hr * 100).toFixed(1) : "—";
+  const scanInfo = describeScanner(scan);
+  const scanTone = scanInfo.tone === "bad" ? "text-[var(--loss)]" : scanInfo.tone === "warn" ? "text-amber-400" : "text-[var(--ink-muted)]";
   const riskLabel = summary?.risk_state?.drifting ? "High Risk" : "Moderate";
 
-  const labOpenPos = labHealth?.openPositions ?? 11;
-  const labActiveVariants = labHealth?.variantsActive ?? 15;
+  const labOpenPos = labHealth?.openPositions ?? "—";
+  const labActiveVariants = labHealth?.variantsActive ?? "—";
 
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -90,7 +99,7 @@ export function MetricCards() {
         </div>
         <div className="text-2xl font-bold tracking-tight text-white mb-2">{activeSignals}</div>
         <div className="flex items-center gap-1.5 text-[11px]">
-          <span className="text-[var(--ink-muted)]">Forward test quiet</span>
+          <span className={scanTone} title={scan?.last?.error_samples?.join(" | ") ?? ""}>{scanInfo.text}</span>
         </div>
       </Card>
 
@@ -137,7 +146,7 @@ export function MetricCards() {
         <div className="flex items-end justify-between">
           <div>
             <div className="text-xl font-bold tracking-tight text-white mb-1">{riskLabel}</div>
-            <div className="text-[11px] text-[var(--ink-muted)]">Win Rate: <span className="text-slate-300">{hitRate}%</span></div>
+            <div className="text-[11px] text-[var(--ink-muted)]">Win Rate: <span className="text-slate-300">{hitRate}{hitRate !== "—" ? "%" : ""}</span></div>
           </div>
           
           <div className="relative h-11 w-11 rounded-full border-4 border-white/5 flex items-center justify-center">
@@ -146,6 +155,41 @@ export function MetricCards() {
           </div>
         </div>
       </Card>
+    </div>
+  );
+}
+
+function EquityLine({ points }: { points: number[] }) {
+  if (points.length < 2) {
+    return (
+      <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-500">
+        No closed trades yet
+      </div>
+    );
+  }
+  const W = 1000, H = 200, PAD = 12;
+  const lo = Math.min(0, ...points), hi = Math.max(0, ...points);
+  const span = hi - lo || 1;
+  const x = (i: number) => (i / (points.length - 1)) * W;
+  const y = (v: number) => PAD + (1 - (v - lo) / span) * (H - 2 * PAD);
+  const line = points.map((v, i) => `${i ? "L" : "M"} ${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+  const last = points[points.length - 1];
+  const color = last >= 0 ? "#00E5A8" : "#FF4D6A";
+  return (
+    <div className="absolute inset-0 flex items-end">
+      <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img"
+           aria-label={`Cumulative realized P&L over ${points.length - 1} trades, now ${last.toFixed(2)} USD`}>
+        <defs>
+          <linearGradient id="eqfill" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor={color} stopOpacity="0.25" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+        <line x1="0" x2={W} y1={y(0)} y2={y(0)} stroke="rgba(148,163,184,0.35)" strokeDasharray="6 6"
+              vectorEffect="non-scaling-stroke" />
+        <path d={`${line} L ${W} ${y(0)} L 0 ${y(0)} Z`} fill="url(#eqfill)" />
+        <path d={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      </svg>
     </div>
   );
 }
@@ -193,41 +237,10 @@ export function PortfolioOverview() {
         </div>
       </div>
       
-      {/* Massive glowing SVG Area Chart */}
+      {/* Real cumulative realized P&L, one point per closed trade (straight segments: no smoothing
+          that would invent swings the ledger never had). */}
       <div className="flex-1 w-full relative mt-4">
-         <div className="absolute inset-0 flex items-end">
-           <svg width="100%" height="100%" viewBox="0 0 1000 200" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="glow" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="#00d4ff" stopOpacity="0.4" />
-                  <stop offset="100%" stopColor="#0066ff" stopOpacity="0.01" />
-                </linearGradient>
-                <filter id="neon" x="-20%" y="-20%" width="140%" height="140%">
-                  <feGaussianBlur stdDeviation="8" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-              </defs>
-              <path 
-                d="M 0 200 L 0 150 Q 50 120 100 130 T 200 110 T 300 140 T 400 80 T 500 120 T 600 60 T 700 90 T 800 30 T 900 60 T 1000 10 L 1000 200 Z" 
-                fill="url(#glow)"
-              />
-              <path 
-                d="M 0 150 Q 50 120 100 130 T 200 110 T 300 140 T 400 80 T 500 120 T 600 60 T 700 90 T 800 30 T 900 60 T 1000 10" 
-                fill="none" 
-                stroke="#00d4ff" 
-                strokeWidth="3"
-                filter="url(#neon)"
-              />
-              
-              {/* Nodes */}
-              <circle cx="800" cy="30" r="4" fill="#fff" stroke="#00d4ff" strokeWidth="2" filter="url(#neon)" />
-              <circle cx="1000" cy="10" r="4" fill="#fff" stroke="#00d4ff" strokeWidth="2" filter="url(#neon)" />
-           </svg>
-         </div>
-         
+         <EquityLine points={(perf?.equity_curve ?? []).map((p) => p.cum_pnl_usd)} />
          {/* Custom Floating Label */}
          <div className="absolute right-12 top-6 rounded-lg border border-[rgba(0,212,255,0.3)] bg-[#090b14]/80 px-3 py-1.5 text-sm font-semibold text-[#00d4ff] backdrop-blur-md shadow-[0_0_10px_rgba(0,212,255,0.2)]">
             {new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(overviewTotal)}

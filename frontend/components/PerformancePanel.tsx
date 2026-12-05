@@ -74,15 +74,15 @@ export function PerformancePanel({ refreshKey }: { refreshKey: number }) {
           {ls && (
             <span
               style={{
-                backgroundColor: Math.abs(ls.deltaUsd) < 0.01 ? "#0B3B30" : "#3B0B14",
-                color: Math.abs(ls.deltaUsd) < 0.01 ? "#00E5A8" : "#FF4D6A",
+                backgroundColor: Math.abs((ls.delta_usd ?? 0)) < 0.01 ? "#0B3B30" : "#3B0B14",
+                color: Math.abs((ls.delta_usd ?? 0)) < 0.01 ? "#00E5A8" : "#FF4D6A",
               }}
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium font-mono"
             >
-              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: Math.abs(ls.deltaUsd) < 0.01 ? "#00E5A8" : "#FF4D6A" }} />
-              {Math.abs(ls.deltaUsd) < 0.01
+              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: Math.abs((ls.delta_usd ?? 0)) < 0.01 ? "#00E5A8" : "#FF4D6A" }} />
+              {Math.abs((ls.delta_usd ?? 0)) < 0.01
                 ? "Ledger-verified"
-                : `Ledger Δ: ${ls.deltaUsd > 0 ? "+" : ""}$${ls.deltaUsd.toFixed(2)}`}
+                : `Ledger Δ: ${(ls.delta_usd ?? 0) > 0 ? "+" : ""}$${(ls.delta_usd ?? 0).toFixed(2)}`}
             </span>
           )}
         </div>

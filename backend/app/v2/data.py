@@ -90,9 +90,39 @@ def get_daily_asset(symbol: str, include_pre_2017: bool = False) -> pd.DataFrame
     if dfs_to_concat:
         combined = pd.concat(dfs_to_concat)
         combined = combined[~combined.index.duplicated(keep="first")].sort_index()
+        # The research cache is a snapshot; if it is stale, extend it with live daily bars so
+        # live targets are never computed on old prices.
+        if len(combined) and (pd.Timestamp.now(tz="UTC") - combined.index[-1]).days > 2:
+            try:
+                live = _live_daily(sym)
+                combined = pd.concat([combined.loc[combined.index < live.index[0]], live]).sort_index()
+            except Exception:  # noqa: BLE001 - stale-but-real beats nothing; callers see the date
+                pass
         return combined
-    else:
-        raise FileNotFoundError(f"No parquet data found for symbol {symbol} in {_DATA_CACHE_DIR}")
+    # The parquet research cache is gitignored, so the deployed server never has it. Fall back to
+    # live exchange daily bars instead of failing (this is what made /v2/promotion 500 in prod).
+    return _live_daily(sym)
+
+
+_live_cache: dict = {}
+_LIVE_TTL_S = 3600.0
+
+
+def _live_daily(sym: str) -> pd.DataFrame:
+    import time
+    hit = _live_cache.get(sym)
+    if hit and time.time() - hit[0] < _LIVE_TTL_S:
+        return hit[1]
+    from app.data.binance import fetch_klines_history
+    df = fetch_klines_history(sym, "1d", total=3000)
+    if df is None or df.empty:
+        raise FileNotFoundError(f"No parquet cache and no live daily data for {sym}")
+    df = df[["open", "high", "low", "close", "volume"]].astype(float).copy()
+    df.index = pd.to_datetime(df.index, utc=True)
+    df["quote_volume"] = df["volume"] * df["close"]
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    _live_cache[sym] = (time.time(), df)
+    return df
 
 
 @functools.lru_cache(maxsize=64)

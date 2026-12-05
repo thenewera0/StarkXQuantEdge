@@ -294,7 +294,7 @@ export default function LabPage() {
         <div className="p-3.5 rounded-[12px] bg-[#121821] border border-[#1E2733]">
           <span className="text-[11px] font-medium text-[#8B98A9] block">Active Variants</span>
           <div className="mt-1 text-base font-bold text-white">
-            {health?.variantsActive ?? 15} <span className="text-xs font-normal text-[#8B98A9]">/ 40 Max</span>
+            {health?.variantsActive ?? "—"} <span className="text-xs font-normal text-[#8B98A9]">/ 40 Max</span>
           </div>
         </div>
 
@@ -696,7 +696,7 @@ export default function LabPage() {
               <div className="p-3 rounded-[8px] bg-[#0B0F14] border border-[#1E2733]">
                 <span className="text-[10px] text-[#8B98A9] block">Active T1+ Variants</span>
                 <span className="text-base font-bold text-[#4DA3FF]">
-                  {portfolio?.activeVariantsCount ?? 15}
+                  {portfolio?.activeVariantsCount ?? "—"}
                 </span>
               </div>
               <div className="p-3 rounded-[8px] bg-[#0B0F14] border border-[#1E2733]">

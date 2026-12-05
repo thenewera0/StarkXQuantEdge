@@ -32,6 +32,8 @@ o3 = arb.cross_exchange_opportunity("BTCUSDT", b2, a2, fee, fee)
 check("reverse gap -> buy Binance -> sell Bybit", o3["direction"] == "buy Binance -> sell Bybit" and o3["net"] > 0)
 
 print("== scan ==")
+from app.config import settings as _st
+_st.arb_cross_enabled = True  # disabled in prod (no edge at retail costs); the scanner logic is still tested
 bin_t = {"BTCUSDT": a2, "ETHUSDT": {"bid": 3000.0, "ask": 3000.3}}
 byb_t = {"BTCUSDT": b2, "ETHUSDT": {"bid": 2999.7, "ask": 3000.0}}
 with m.patch.object(arb, "fetch_book_tickers", return_value=bin_t), \

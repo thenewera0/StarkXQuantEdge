@@ -447,12 +447,55 @@ export type Performance = {
   open_positions?: PnlTrade[];
 };
 
+// Field names match the backend's snake_case JSON exactly (they were camelCase here, so every
+// read came back undefined and `deltaUsd.toFixed` threw inside the performance panel).
 export interface LedgerStatus {
   reconciled: boolean;
-  deltaUsd: number;
-  nSized: number;
-  nShadowExcluded: number;
-  asOf: string;
+  delta_usd: number;
+  n_sized: number;
+  n_shadow_excluded: number;
+  as_of: string;
+}
+
+export type ScannerStatus = {
+  enabled: boolean;
+  interval_minutes: number;
+  last: {
+    ok?: boolean;
+    at?: number;
+    age_minutes?: number;
+    scanned?: number;
+    errors?: number;
+    emitted?: number;
+    blocked?: string | null;
+    error?: string;
+    error_samples?: string[];
+    silence_reasons?: Record<string, number>;
+  };
+};
+
+export async function fetchScannerStatus(): Promise<ScannerStatus> {
+  const res = await fetch(`${API_BASE}/scanner/status`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Backend ${res.status}`);
+  return res.json();
+}
+
+/** One-line, honest description of what the core scanner did on its last sweep. */
+export function describeScanner(s: ScannerStatus | null): { text: string; tone: "ok" | "warn" | "bad" } {
+  if (!s) return { text: "Scanner status unavailable", tone: "warn" };
+  if (!s.enabled) return { text: "Scanner disabled", tone: "bad" };
+  const l = s.last;
+  if (!l || l.at == null) return { text: "Waiting for first sweep since restart", tone: "warn" };
+  const age = l.age_minutes != null ? `${Math.round(l.age_minutes)}m ago` : "";
+  if (l.ok === false) return { text: `Last sweep crashed ${age}`, tone: "bad" };
+  if ((l.errors ?? 0) > 0) return { text: `${l.errors}/${l.scanned} candidates errored ${age}`, tone: "bad" };
+  if (l.blocked) return { text: `Blocked: ${l.blocked}`, tone: "warn" };
+  if ((l.emitted ?? 0) > 0) return { text: `${l.emitted} new signal(s) ${age}`, tone: "ok" };
+  const top = Object.entries(l.silence_reasons ?? {}).sort((a, b) => b[1] - a[1])[0];
+  return {
+    text: `Scanned ${l.scanned ?? 0}, none qualified${top ? ` (mostly ${top[0].replace(/_/g, " ")})` : ""} ${age}`,
+    tone: "ok",
+  };
 }
 
 export async function fetchPerformance(tradeSize = 1000): Promise<Performance> {

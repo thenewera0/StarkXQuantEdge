@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { fetchByStrategy, fetchLiveTrades, fetchPerformance, type ByStrategy, type Performance } from "@/lib/api";
+import { describeScanner, fetchByStrategy, fetchLiveTrades, fetchPerformance, fetchScannerStatus, type ByStrategy, type Performance, type ScannerStatus } from "@/lib/api";
 import { Card } from "./ui";
 import { Wallet, Zap, ShieldCheck, Layers, ArrowUpRight } from "lucide-react";
 
@@ -17,6 +17,7 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
   const [d, setD] = useState<ByStrategy | null>(null);
   const [perf, setPerf] = useState<Performance | null>(null);
   const [floating, setFloating] = useState<number>(0);
+  const [scan, setScan] = useState<ScannerStatus | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -25,6 +26,7 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
         fetchLiveTrades(1000, "core").catch(() => null),
         fetchPerformance(1000).catch(() => null),
       ]);
+      fetchScannerStatus().then(setScan).catch(() => setScan(null));
       setD(s);
       setPerf(p);
       if (lt?.open_pnl_usd != null) setFloating(lt.open_pnl_usd);
@@ -44,8 +46,10 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
 
   const core = d?.strategies?.["core"];
   const flash = d?.strategies?.["flash (paper)"] ?? d?.strategies?.["flash"];
-  // Section 7.1: ledger-true figures from the same /performance query (-241 / -240.81)
-  const coreRealized = core?.realized_pnl_usd ?? (perf?.combined?.realized_pnl_usd ?? -240.81);
+  // Ledger-true figures from the same /performance query. No literal fallback: if the API is
+  // down this shows $0.00, never a stale hard-coded number.
+  const coreRealized = core?.realized_pnl_usd ?? perf?.combined?.realized_pnl_usd ?? 0;
+  const scanInfo = describeScanner(scan);
   const coreTotal = coreRealized + floating;
   const coreGrossMade = core?.gross_win_usd_risk_adjusted ?? core?.gross_profit_usd ?? 0;
   const coreGrossLost = core?.gross_loss_usd_risk_adjusted ?? core?.gross_loss_usd ?? 0;
@@ -102,14 +106,15 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
           </span>
           {core?.profit_factor != null && (
             <span>
-              PF: <span className="font-semibold text-emerald-400">{core.profit_factor.toFixed(2)}x</span>
+              PF: <span className={`font-semibold ${core.profit_factor >= 1 ? "text-emerald-400" : "text-[var(--loss)]"}`}>{core.profit_factor.toFixed(2)}x</span>
             </span>
           )}
         </div>
 
         {/* Section 7.1 notice under Core */}
-        <div className="mt-2 text-[11px] text-slate-400">
-          Frozen forward test: quiet by design (about 6 active signal days per month)
+        <div className={`mt-2 text-[11px] ${scanInfo.tone === "bad" ? "text-[var(--loss)]" : scanInfo.tone === "warn" ? "text-amber-400" : "text-slate-400"}`}
+             title={scan?.last?.error_samples?.join(" | ") ?? ""}>
+          Core scanner: {scanInfo.text}
         </div>
 
         {/* Core Gross Made vs Lost summary (Strictly risk-adjusted) */}

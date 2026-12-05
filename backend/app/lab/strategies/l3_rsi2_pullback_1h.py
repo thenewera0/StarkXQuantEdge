@@ -8,6 +8,7 @@ Mirrored short variant: short when RSI(2) > 90 below SMA(200); exit RSI(2) < 30 
 from __future__ import annotations
 
 from typing import List, Literal
+import pandas as pd
 from app.lab.models import MarketContext, Signal
 from app.lab.strategies.base import calc_atr, calc_rsi, calc_sma
 

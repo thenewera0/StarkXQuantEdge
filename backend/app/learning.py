@@ -20,6 +20,7 @@ import json
 import time
 
 import numpy as np
+import pandas as pd
 
 from . import db
 from .backtest import backtest

@@ -225,11 +225,35 @@ def _class_cap() -> int:
     return max(1, (cap + 1) // 2)
 
 
+# Last sweep's outcome, so the dashboard can tell "quiet because nothing qualified" apart from
+# "quiet because every candidate crashed" — the two looked identical for five weeks in late 2026.
+LAST_SCAN: dict = {}
+
+
 def scan_once(min_confidence: float | None = None) -> dict:
+    """Run one sweep and remember its outcome for /scanner/status."""
+    import time as _time
+    started = _time.time()
+    try:
+        out = _scan_once(min_confidence)
+    except Exception as exc:  # noqa: BLE001 - recorded, then re-raised for the job logger
+        LAST_SCAN.clear()
+        LAST_SCAN.update({"ok": False, "at": started, "error": repr(exc)[:300]})
+        raise
+    LAST_SCAN.clear()
+    LAST_SCAN.update({"ok": True, "at": started, "duration_s": round(_time.time() - started, 1),
+                      **{k: out.get(k) for k in ("scanned", "errors", "emitted", "blocked",
+                                                 "silence_reasons", "error_samples")}})
+    return out
+
+
+def _scan_once(min_confidence: float | None = None) -> dict:
     """Sweep popular pairs, log actionable signals, return a summary of what was emitted."""
     threshold = settings.scanner_min_confidence if min_confidence is None else min_confidence
     scanned = 0
     errors = 0
+    error_samples: list[str] = []
+    reasons: dict[str, int] = {}
     emitted: list[dict] = []
 
     # CONCENTRATION CAP — the lesson from 2026-07-28. The engine opened 14 correlated crypto longs
@@ -293,16 +317,21 @@ def scan_once(min_confidence: float | None = None) -> dict:
             scanned += 1
             try:
                 sig = compute_signal(symbol, interval, market=market, with_news=False)
-            except Exception:
+            except Exception as exc:
                 # Never swallow silently: a config typo once crashed every candidate for 5 weeks
                 # and the dashboard called it "quiet by design".
                 errors += 1
+                if len(error_samples) < 5:
+                    error_samples.append(f"{symbol} {interval}: {exc!r}"[:200])
                 logger.exception("core scan failed for %s %s", symbol, interval)
                 continue
             if persistence.signal_exists(sig["symbol"], interval, sig["as_of"]):
                 continue  # already logged this bar (live or shadow)
 
             if sig["label"] not in _ACTIONABLE or sig["confidence"] < threshold:
+                why = sig.get("silence_reason") or (
+                    "below_min_confidence" if sig["label"] in _ACTIONABLE else "neutral")
+                reasons[why] = reasons.get(why, 0) + 1
                 continue  # silenced — the engine only logs setups it would actually trade
             if len(emitted) >= room:
                 break     # concurrency cap reached mid-sweep — stop adding correlated risk
@@ -350,6 +379,7 @@ def scan_once(min_confidence: float | None = None) -> dict:
 
     return {
         "scanned": scanned, "errors": errors, "emitted": len(emitted),
+        "error_samples": error_samples, "silence_reasons": reasons,
         "min_confidence": threshold, "signals": emitted,
         "universe": {m: len(s) for m, s in sweep.items()},
         "emitted_by_market": by_market,

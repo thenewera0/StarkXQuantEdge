@@ -45,6 +45,9 @@ def test_cohort_invariants():
             from signals s
             join outcomes o on o.signal_id = s.id
             where o.r_net is not null
+              -- Frozen baseline: the counts below were captured at the 2026-10-27 program halt.
+              -- Without this cutoff every new forward trade (flash paper, resumed core) broke it.
+              and s.created_at < '2026-10-27T00:00:00Z'
         """)
         cols = [c.name for c in cur.description]
         df_all = pd.DataFrame(cur.fetchall(), columns=cols)

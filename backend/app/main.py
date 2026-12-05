@@ -436,6 +436,17 @@ def portfolio_allocation(equity: float | None = None, days: int = 90) -> dict:
     return portfolio.allocate(equity, days)
 
 
+@app.get("/scanner/status")
+def scanner_status() -> dict:
+    """Outcome of the core scanner's most recent sweep (empty until the first sweep after boot)."""
+    import time as _time
+    last = dict(scanner.LAST_SCAN)
+    if last.get("at"):
+        last["age_minutes"] = round((_time.time() - last["at"]) / 60.0, 1)
+    return {"enabled": settings.scanner_enabled,
+            "interval_minutes": settings.scanner_interval_minutes, "last": last}
+
+
 @app.get("/fund/status")
 def fund_status(equity: float | None = None) -> dict:
     """Virtual fund allocation, Kelly risk tiers, beta exposure and cash reserve telemetry."""
@@ -446,7 +457,7 @@ def fund_status(equity: float | None = None) -> dict:
     return {
         "status": "operational",
         "equity_usd": book["equity"],
-        "tier": tier["name"],
+        "tier": tier["tier"],
         "max_concurrent": tier["max_concurrent"],
         "quarter_kelly_risk_usd": round(book["equity"] * 0.005, 2),
         "allocation": alloc,

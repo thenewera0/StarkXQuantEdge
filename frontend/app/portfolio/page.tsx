@@ -53,6 +53,9 @@ export interface PortfolioSnapshot {
   governor: "NORMAL" | "HALVED" | "CASH";
   ledgerReconciled: boolean;
   deltaUsd: number;
+  mode?: string;
+  modelGrossPct?: number;
+  dataErrors?: Record<string, string>;
 }
 
 export interface BenchmarkPoint {
@@ -78,137 +81,57 @@ export default function PortfolioPage() {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
-  // States with default mock values corresponding to v2 engine
+  // Start EMPTY. These used to be seeded with invented figures (+18.4% YTD, a $342.50 gain, a
+  // rising benchmark curve) that stayed on screen whenever the API call failed.
   const [snapshot, setSnapshot] = useState<PortfolioSnapshot>({
-    asOf: new Date().toISOString(),
-    equityUsd: 1000.0,
-    cashPct: 41.6,
-    grossExposurePct: 58.4,
-    volTargetPct: 15.0,
-    realizedVolPct: 14.2,
-    drawdownPct: 8.2,
+    asOf: "",
+    equityUsd: 0,
+    cashPct: 0,
+    grossExposurePct: 0,
+    volTargetPct: 0,
+    realizedVolPct: 0,
+    drawdownPct: 0,
     governor: "NORMAL",
-    ledgerReconciled: true,
-    deltaUsd: 0.0,
+    ledgerReconciled: false,
+    deltaUsd: 0,
   });
-
-  const [sleeves, setSleeves] = useState<SleeveStatus[]>([
-    {
-      sleeve: "trend",
-      stage: "A",
-      allocationPct: 58.4,
-      economic: true,
-      reason: "7-factor composite signal positive; 15% vol-target active",
-      netPctYtd: 18.4,
-      drawdownPct: 8.2,
-    },
-    {
-      sleeve: "carry",
-      stage: "A",
-      allocationPct: 0.0,
-      economic: false,
-      reason: "Forecast net APR 3.32% below 10.50% configured hurdle (cash 6.5% + spread 2% + liquidation 2%)",
-      netPctYtd: 0.0,
-      drawdownPct: 0.0,
-    },
-  ]);
-
-  const [targets, setTargets] = useState<TargetPosition[]>([
-    {
-      asset: "BTCUSDT",
-      signal: 0.5714,
-      volPct: 41.2,
-      targetWeight: 0.208,
-      currentWeight: 0.195,
-      action: "HOLD",
-      estTaxCostUsd: 0.0,
-    },
-    {
-      asset: "ETHUSDT",
-      signal: 0.2857,
-      volPct: 52.8,
-      targetWeight: 0.124,
-      currentWeight: 0.120,
-      action: "HOLD",
-      estTaxCostUsd: 0.0,
-    },
-    {
-      asset: "SOLUSDT",
-      signal: 0.7143,
-      volPct: 68.4,
-      targetWeight: 0.152,
-      currentWeight: 0.080,
-      action: "BUY",
-      estTaxCostUsd: 0.0,
-    },
-    {
-      asset: "BNBUSDT",
-      signal: 0.4286,
-      volPct: 38.9,
-      targetWeight: 0.100,
-      currentWeight: 0.100,
-      action: "HOLD",
-      estTaxCostUsd: 0.0,
-    },
-  ]);
-
-  const [benchmarks, setBenchmarks] = useState<BenchmarkPoint[]>([
-    { t: "2026-01-01", portfolio: 1.0, btcBuyHold: 1.0, cashAfterTax: 1.0 },
-    { t: "2026-03-01", portfolio: 1.042, btcBuyHold: 1.085, cashAfterTax: 1.007 },
-    { t: "2026-06-01", portfolio: 1.091, btcBuyHold: 0.924, cashAfterTax: 1.018 },
-    { t: "2026-09-01", portfolio: 1.148, btcBuyHold: 1.12, cashAfterTax: 1.029 },
-    { t: "2026-10-28", portfolio: 1.184, btcBuyHold: 1.142, cashAfterTax: 1.036 },
-  ]);
-
-  const [taxRows, setTaxRows] = useState<TaxScenarioRow[]>([
-    {
-      fy: "FY2026-27",
-      scenario: "A",
-      realizedGainUsd: 342.5,
-      taxUsd: 106.86,
-      tdsCreditUsd: 12.4,
-      gstFeesUsd: 1.84,
-      afterTaxPnlUsd: 233.8,
-    },
-    {
-      fy: "FY2026-27",
-      scenario: "B",
-      realizedGainUsd: 280.1,
-      taxUsd: 87.39,
-      tdsCreditUsd: 12.4,
-      gstFeesUsd: 1.84,
-      afterTaxPnlUsd: 190.87,
-    },
-  ]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [sleeves, setSleeves] = useState<SleeveStatus[]>([]);
+  const [targets, setTargets] = useState<TargetPosition[]>([]);
+  const [benchmarks, setBenchmarks] = useState<BenchmarkPoint[]>([]);
+  const [taxRows, setTaxRows] = useState<TaxScenarioRow[]>([]);
 
   const [promotionData, setPromotionData] = useState<any>(null);
 
   // Fetch from FastAPI backend if available
   useEffect(() => {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const backendUrl = process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000";
     fetch(`${backendUrl}/v2/snapshot`)
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`Backend ${r.status}`);
+        return r.json();
+      })
       .then((d) => setSnapshot(d))
-      .catch(() => {});
+      .catch((e) => setLoadError(String(e?.message ?? e)));
 
     fetch(`${backendUrl}/v2/sleeves`)
-      .then((r) => r.json())
-      .then((d) => setSleeves(d))
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setSleeves(Array.isArray(d) ? d : []))
       .catch(() => {});
 
     fetch(`${backendUrl}/v2/targets`)
-      .then((r) => r.json())
-      .then((d) => setTargets(d))
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setTargets(Array.isArray(d) ? d : []))
       .catch(() => {});
 
     fetch(`${backendUrl}/v2/benchmarks`)
-      .then((r) => r.json())
-      .then((d) => setBenchmarks(d))
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setBenchmarks(Array.isArray(d) ? d : []))
       .catch(() => {});
 
     fetch(`${backendUrl}/v2/tax`)
-      .then((r) => r.json())
-      .then((d) => setTaxRows(d))
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => setTaxRows(Array.isArray(d) ? d : []))
       .catch(() => {});
 
     fetch(`${backendUrl}/v2/promotion`)
@@ -293,12 +216,27 @@ export default function PortfolioPage() {
   }, [benchmarks]);
 
   const handleDownloadCaCsv = () => {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const backendUrl = process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8000";
     window.open(`${backendUrl}/v2/tax/ca-export`, "_blank");
   };
 
   return (
     <div className="min-h-screen bg-[#0B0F14] text-[#E6EDF3] p-6 space-y-6 max-w-7xl mx-auto">
+      {loadError && (
+        <div className="rounded-[12px] border border-[#FF4D6A]/40 bg-[#3B0B14] px-4 py-3 text-sm text-[#FF4D6A]">
+          v2 backend unreachable ({loadError}). Nothing below is live.
+        </div>
+      )}
+      {snapshot.mode === "model_only" && (
+        <div className="rounded-[12px] border border-[#FFB020]/40 bg-[#3B2A05] px-4 py-3 text-sm text-[#FFB020]">
+          Model only, not trading. v2 computes target weights from live daily prices but holds no
+          positions, so exposure and P&amp;L are $0 by fact, not by estimate. The model would currently hold{" "}
+          <span className="font-semibold">{snapshot.modelGrossPct ?? 0}%</span> gross.
+          {snapshot.dataErrors && Object.keys(snapshot.dataErrors).length > 0 && (
+            <> Data errors: {Object.keys(snapshot.dataErrors).join(", ")}.</>
+          )}
+        </div>
+      )}
       {/* Statutory Header & Ledger-verified Banner */}
       <header className="flex flex-col md:flex-row md:items-center justify-between pb-6 border-b border-[#1E2733] gap-4">
         <div>
@@ -480,10 +418,10 @@ export default function PortfolioPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-[#1E2733] gap-2">
           <div>
             <h2 className="text-base font-bold text-[#E6EDF3]">
-              Equity versus Benchmarks (Normalized)
+              Backtest: Sleeve T vs Benchmarks (last 365 days, normalized)
             </h2>
             <p className="text-xs text-[#8B98A9]">
-              Sleeve T Vol-Targeted (15%) vs BTC Buy-and-Hold vs After-Tax Cash (6.5% APR)
+              Simulated on real daily BTC prices, not live P&amp;L. Sleeve T (15% vol target) vs BTC Buy-and-Hold vs After-Tax Cash (6.5% APR)
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs">
