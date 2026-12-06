@@ -239,10 +239,12 @@ def rebalance_model(per_class: int = _PER_CLASS) -> dict:
     """
     from . import universe as _u
 
-    entries: list[dict] = []
-    for cat in _CLASSES:
-        picks = _u.catalog([cat], allocatable_only=True, crypto_limit=20)[:per_class]
-        entries.extend(picks)
+    # Diversified, look-ahead-free picks shared with the paper books (app.allocation_books).
+    # Until 2026-12-06 this took the FIRST N catalog names per class: 5 precious metals (one a
+    # Micro-Gold duplicate of Gold), 6 US equity indices, and today's top-volume coins — far less
+    # diversified than the random baskets the research measured.
+    from .allocation_books import picks as _picks
+    entries: list[dict] = _picks(per_class)
 
     stats: list[dict] = []
     with cf.ThreadPoolExecutor(max_workers=12) as ex:

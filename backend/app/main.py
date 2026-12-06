@@ -123,6 +123,20 @@ async def lifespan(app: FastAPI):
                                replace_existing=True, max_instances=1)
             _scheduler.add_job(_lab_daily, "cron", hour=0, minute=20, id="lab_daily",
                                replace_existing=True, max_instances=1, misfire_grace_time=3600)
+        # Allocation books: forward paper ledger for basket / trend hedge / blend. Daily marks
+        # after the UTC close, plus one catch-up shortly after boot (Render restarts often).
+        if settings.paper_books_enabled:
+            def _books_job() -> None:
+                from . import allocation_books
+                try:
+                    logger.info("paper books: %s", allocation_books.run_daily())
+                except Exception:
+                    logger.exception("paper books job failed")
+            from datetime import datetime as _dt2, timedelta as _td2
+            _scheduler.add_job(_books_job, "cron", hour=0, minute=40, id="paper_books",
+                               replace_existing=True, max_instances=1, misfire_grace_time=6 * 3600)
+            _scheduler.add_job(_books_job, "date", run_date=_dt2.now() + _td2(minutes=3),
+                               id="paper_books_boot", replace_existing=True)
         # Funding-carry arbitrage detector (hourly; funding updates slowly).
         if settings.arb_funding_enabled:
             def _arb_job() -> None:
@@ -402,6 +416,20 @@ def investments_rebalance(per_class: int = 6) -> dict:
     """The rebalancing engine — the most robust edge measured here, and it forecasts nothing."""
     from . import investments
     return investments.rebalance_model(per_class)
+
+
+@app.get("/investments/books")
+def investments_books() -> dict:
+    """Basket vs trend hedge vs 50/50 blend: live targets + backtest computed from live history."""
+    from . import allocation_books
+    return allocation_books.model()
+
+
+@app.get("/investments/books/paper")
+def investments_books_paper() -> dict:
+    """Forward paper ledger of the three allocation books (never back-filled)."""
+    from . import allocation_books
+    return allocation_books.paper_record()
 
 
 @app.get("/risk/exposure")

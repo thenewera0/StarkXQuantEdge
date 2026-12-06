@@ -870,6 +870,44 @@ export async function fetchRebalanceModel(): Promise<RebalanceModel> {
   return res.json();
 }
 
+// ---- Allocation books: basket vs trend hedge vs blend (all numbers computed server-side) ----
+export type BookStats = { return: number; max_drawdown: number; sharpe: number };
+export type AllocationBook = {
+  label: string; rebalance_days: number; gross: number; net: number; cash: number;
+  net_by_class: Record<string, number>;
+  weights: { symbol: string; category: string; weight: number }[];
+};
+export type AllocationBooks = {
+  ok: boolean; error?: string; as_of?: string; instruments?: number;
+  books: Record<string, AllocationBook>;
+  method?: string[];
+  backtest: null | {
+    from: string; to: string; days: number; windows: string[];
+    by_window: Record<string, Record<string, BookStats>>;
+    by_year: Record<string, Record<string, number>>;
+    double_cost_full_window: Record<string, BookStats>;
+    corr_basket_trend: number;
+  };
+};
+export type PaperBooks = {
+  ok: boolean; note?: string; reason?: string;
+  books: Record<string, {
+    label: string; start: string; start_equity: number; equity: number; return: number;
+    days: number; costs_usd: number; last_rebalance: string;
+    curve: { date: string; equity: number }[];
+  }>;
+};
+export async function fetchAllocationBooks(): Promise<AllocationBooks> {
+  const res = await fetch(`${API_BASE}/investments/books`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Backend ${res.status}`);
+  return res.json();
+}
+export async function fetchPaperBooks(): Promise<PaperBooks> {
+  const res = await fetch(`${API_BASE}/investments/books/paper`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Backend ${res.status}`);
+  return res.json();
+}
+
 // ---- StarkX Lab API Client ----
 export type Tier = "T0" | "T1" | "T2" | "T3";
 export type VariantStatus = "active" | "paused" | "retired";

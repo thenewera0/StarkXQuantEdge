@@ -65,9 +65,13 @@ def main():
         pnl_text = f.read()
         assert "PAPER · VIRTUAL" in pnl_text, "CombinedPnl.tsx missing 'PAPER · VIRTUAL' label!"
         assert "Ledger-verified" in pnl_text or "ShieldCheck" in pnl_text, "CombinedPnl.tsx missing Ledger-verified badge!"
-        assert "Frozen forward test: quiet by design" in pnl_text, "CombinedPnl.tsx missing quiet by design note!"
-        assert "-240.81" in pnl_text or "-241" in pnl_text, "CombinedPnl.tsx missing ledger-true figures (-241 / -240.81)!"
-    print("[PASS] CombinedPnl.tsx verified: 'PAPER · VIRTUAL', ledger-verified badge, quiet by design note, and ledger-true figures.")
+        # Inverted 2026-12-05: these two used to be REQUIRED. A literal P&L fallback (-240.81) and a
+        # static "quiet by design" note hid a 6-week scanner crash. Figures must come from the API,
+        # and idleness must come from /scanner/status.
+        assert "quiet by design" not in pnl_text, "CombinedPnl.tsx hard-codes 'quiet by design' again!"
+        assert "-240.81" not in pnl_text, "CombinedPnl.tsx hard-codes a literal P&L fallback again!"
+        assert "Core scanner" in pnl_text, "CombinedPnl.tsx missing the live scanner-status line!"
+    print("[PASS] CombinedPnl.tsx verified: 'PAPER · VIRTUAL', ledger-verified badge, live scanner status, no literal figures.")
 
     # Check DashboardComponents.tsx contains Open Lab Positions and Active Variants
     dash_comp_file = FRONTEND_DIR / "components" / "DashboardComponents.tsx"

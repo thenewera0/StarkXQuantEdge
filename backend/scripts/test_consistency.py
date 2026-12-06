@@ -39,7 +39,8 @@ for sym, mkt, iv in (("BTCUSDT", "crypto", "1h"), ("EUR/USD", "forex", "4h"),
     check(f"{mkt:12} {sym:9} has a live price", px is not None and px > 0, f"got {px}")
 
 print("\n=== 2. live_trades() must not drop any open position ===")
-lt = performance.live_trades()
+# strategy="all" — the DB count below includes open flash PAPER rows; the default ("core") does not.
+lt = performance.live_trades(strategy="all")
 rows = lt.get("trades") or []
 if db.enabled():
     with db.get_conn() as conn, conn.cursor() as cur:

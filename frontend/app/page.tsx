@@ -24,6 +24,7 @@ import { CombinedPnl } from "@/components/CombinedPnl";
 import { InvestmentsPanel } from "@/components/InvestmentsPanel";
 import { AllocationModelPanel } from "@/components/AllocationModelPanel";
 import { RebalancePanel } from "@/components/RebalancePanel";
+import { AllocationBooksPanel } from "@/components/AllocationBooksPanel";
 import { UniversePanel } from "@/components/UniversePanel";
 import { RiskPanel } from "@/components/RiskPanel";
 import { PortfolioPanel } from "@/components/PortfolioPanel";
@@ -342,6 +343,7 @@ export default function Dashboard() {
         <>
           <ViewHeader title="Long-term Investments" subtitle="What deserves capital for months — screened on momentum, trend quality and risk-adjusted return." />
           <div className="space-y-6">
+            <AllocationBooksPanel />
             <RebalancePanel />
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
               <AllocationModelPanel />

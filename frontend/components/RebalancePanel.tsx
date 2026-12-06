@@ -57,7 +57,8 @@ export function RebalancePanel() {
             drawdown of <b className="text-[var(--ink)]">{pct(bt.median_maxdd)}</b>, Sharpe{" "}
             <b className="text-[var(--ink)]">{bt.median_sharpe.toFixed(2)}</b>. {bt.beat_benchmark} beat
             buy-and-hold ({pct(bt.benchmark_total)} / {pct(bt.benchmark_maxdd)}) on <i>both</i> return and
-            drawdown. Surviving random name selection is what makes it an edge and not a backtest.
+            drawdown. <span className="text-[var(--ink-muted)]">(Research run of Aug 2026, crypto ranked by
+            today&apos;s volume. The unbiased re-measure, including the last 12 months, is in Allocation Books above.)</span>
           </div>
         </div>
       )}
