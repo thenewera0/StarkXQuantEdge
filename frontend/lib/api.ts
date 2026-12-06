@@ -887,6 +887,7 @@ export type AllocationBooks = {
     by_year: Record<string, Record<string, number>>;
     double_cost_full_window: Record<string, BookStats>;
     corr_basket_trend: number;
+    data_note?: string | null;
   };
 };
 export type PaperBooks = {

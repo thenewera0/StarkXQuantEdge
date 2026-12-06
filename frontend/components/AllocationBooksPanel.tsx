@@ -128,6 +128,9 @@ export function AllocationBooksPanel() {
             </span>
             <span>Daily correlation basket↔trend: {bt.corr_basket_trend.toFixed(2)}</span>
           </div>
+          {bt.data_note && (
+            <div className="mt-1.5 text-[10.5px] text-[#FFB020]">{bt.data_note}</div>
+          )}
         </div>
       )}
 

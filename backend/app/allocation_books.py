@@ -236,6 +236,12 @@ def backtest_table(panel: pd.DataFrame, cat_of: dict[str, str]) -> dict:
         "days": n, "windows": [str(d) for d in windows],
         "by_window": table, "by_year": years, "double_cost_full_window": stressed,
         "corr_basket_trend": round(float(dr["basket"].corr(dr["trend"])), 2),
+        # When Binance bans the server IP, crypto history comes from Kraken (max 720 daily bars),
+        # which shortens the common window. Say so rather than present a 1-year test as "full".
+        "data_note": (None if n >= 700 else
+                      f"Only {n} days of shared history were available from the server's data feeds "
+                      "right now (Binance was rate-limiting); the 3-year test is in "
+                      "scripts/research_regime.py."),
         "equity": {b: [{"date": str(ix.date()), "equity": round(float(v), 4)}
                        for ix, v in c.iloc[::7].items()] for b, c in curves.items()},
     }
