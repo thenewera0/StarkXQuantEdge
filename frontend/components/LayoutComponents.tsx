@@ -164,7 +164,7 @@ export function Sidebar() {
             <span>PAPER SANDBOX</span>
           </div>
           <div className="mt-1 text-slate-400 leading-relaxed">
-            Strict Section 7.2 Zero-Order Mode. $150k Virtual Capital Ledger reconciled.
+            No real orders are ever sent. Every trade is paper, valued at its net return × $1,000.
           </div>
         </div>
       </div>

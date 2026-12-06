@@ -20,7 +20,7 @@ load_dotenv(backend_dir / ".env")
 
 import numpy as np
 import pandas as pd
-from app import db, performance, sizing
+from app import db, performance
 from app.config import settings
 
 
@@ -49,21 +49,9 @@ def run_weekly_reconcile():
     df = pd.DataFrame(records)
     equity = getattr(settings, "account_equity_usd", 1000.0)
     
-    # Calculate ground truth under core live filters (shadow=False)
-    gt_total = 0.0
-    for r in records:
-        wp = float(r["win_prob"]) if r["win_prob"] is not None else 0.50
-        rr = float(r["reward_risk"]) if r["reward_risk"] is not None else 1.8
-        tier = sizing.tier_for_equity(equity)
-        kf = sizing.quarter_kelly(wp, rr)
-        rf = sizing.ruin_fraction(wp, rr, tier["risk_cap"])
-        raw_kelly = min(kf, rf, tier["risk_cap"])
-        sym_mult = 0.50 if (r["symbol"] or "").upper() == "BTCUSDT" else 1.0
-        combined = raw_kelly * sym_mult
-        risk_pct = float(r["size_pct"]) if r["size_pct"] is not None else round(combined * 100.0, 3)
-        risk_usd = equity * (risk_pct / 100.0)
-        pnl = float(r["r_net"]) * risk_usd if r["r_net"] is not None else float(r["pnl"]) * equity
-        gt_total += pnl
+    # Ground truth: the database's own net returns x the fixed trade size (the one dollar
+    # definition every screen uses; see app/performance.py::trade_usd).
+    gt_total = sum(float(r["pnl"]) * equity for r in records if r["pnl"] is not None)
 
     gt_total_rounded = round(gt_total, 2)
 

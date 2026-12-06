@@ -367,7 +367,7 @@ def performance_report(
     include_shadow: bool = Query(False),
     strategy: str | None = Query(None),
 ) -> dict:
-    """True risk-adjusted ledger P&L (r_net * risk_usd_at_entry) with ledger reconciliation."""
+    """Ledger P&L: each closed trade's net return x trade_size, reconciled against the DB sum."""
     return performance.performance(trade_size=trade_size, include_shadow=include_shadow, strategy=strategy)
 
 

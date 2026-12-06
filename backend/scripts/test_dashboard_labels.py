@@ -80,6 +80,12 @@ def main():
         dash_text = f.read()
         assert "Open Lab Positions" in dash_text, "DashboardComponents.tsx missing 'Open Lab Positions' card!"
         assert "Active Variants" in dash_text, "DashboardComponents.tsx missing 'Active Variants' card!"
+        # 2026-12-06: the "AI Insights" card was hard-coded prose with no model behind it, and the
+        # widgets fetched once on mount so closing trades never showed. Keep both out.
+        assert "Multi-agent debate" not in dash_text, "hard-coded 'AI Insights' text is back!"
+        assert "Consider raising allocations" not in dash_text, "hard-coded 'AI Insights' text is back!"
+        assert "setInterval" in dash_text, "Overview widgets must poll, not fetch once"
+        assert "|| 0" not in dash_text, "literal numeric fallback in Overview widgets"
     print("[PASS] DashboardComponents.tsx verified: 'Open Lab Positions' and 'Active Variants' cards present.")
 
     # Check Lab page contains 'PAPER · VIRTUAL'
@@ -102,6 +108,7 @@ def main():
         for tab in required_tabs:
             assert f'key: "{tab}"' in layout_text, f"Navigation tab '{tab}' missing in LayoutComponents.tsx!"
         assert 'href="#"' not in layout_text, "Found dead href='#' in LayoutComponents.tsx!"
+        assert "$150k" not in layout_text, "sidebar claims a $150k ledger that does not exist"
     print("[PASS] LayoutComponents.tsx verified: all 11 navigation tabs wired with zero dead href='#' links.")
 
     print("================================================================================")

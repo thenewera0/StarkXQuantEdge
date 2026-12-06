@@ -5,18 +5,20 @@ import { describeScanner, fetchByStrategy, fetchLiveTrades, fetchPerformance, fe
 import { Card } from "./ui";
 import { Wallet, Zap, ShieldCheck, Layers, ArrowUpRight } from "lucide-react";
 
-function usd(n: number): string {
+function usd(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
   const s = n > 0 ? "+" : n < 0 ? "−" : "";
   return `${s}$${Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
-function tone(n: number): string {
+function tone(n: number | null | undefined): string {
+  if (n == null) return "text-slate-300";
   return n > 0 ? "text-[var(--profit)]" : n < 0 ? "text-[var(--loss)]" : "text-slate-300";
 }
 
 export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
   const [d, setD] = useState<ByStrategy | null>(null);
   const [perf, setPerf] = useState<Performance | null>(null);
-  const [floating, setFloating] = useState<number>(0);
+  const [floating, setFloating] = useState<number | null>(null);
   const [scan, setScan] = useState<ScannerStatus | null>(null);
 
   const load = useCallback(async () => {
@@ -46,13 +48,14 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
 
   const core = d?.strategies?.["core"];
   const flash = d?.strategies?.["flash (paper)"] ?? d?.strategies?.["flash"];
-  // Ledger-true figures from the same /performance query. No literal fallback: if the API is
-  // down this shows $0.00, never a stale hard-coded number.
-  const coreRealized = core?.realized_pnl_usd ?? perf?.combined?.realized_pnl_usd ?? 0;
+  // Same definition as /performance and /summary (net return x $1,000 per trade). No literal
+  // fallback: while loading or if the API is down this shows "—", never a made-up $0.00.
+  const coreRealized = core?.realized_pnl_usd ?? perf?.combined?.realized_pnl_usd ?? null;
   const scanInfo = describeScanner(scan);
-  const coreTotal = coreRealized + floating;
-  const coreGrossMade = core?.gross_win_usd_risk_adjusted ?? core?.gross_profit_usd ?? 0;
-  const coreGrossLost = core?.gross_loss_usd_risk_adjusted ?? core?.gross_loss_usd ?? 0;
+  const coreTotal = coreRealized != null && floating != null ? coreRealized + floating : coreRealized;
+  const coreGrossMade = core?.gross_profit_usd ?? null;
+  const coreGrossLost = core?.gross_loss_usd ?? null;
+  const reconciled = perf?.ledger_status?.reconciled;
 
   return (
     <Card className="card-pad">
@@ -77,9 +80,17 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
             <span className="inline-flex items-center gap-1 rounded bg-[#3B2A05] px-2 py-0.5 text-[10px] font-bold text-[#FFB020] border border-[#FFB020]/30">
               <ShieldCheck size={10} /> PAPER · VIRTUAL
             </span>
-            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-400 border border-emerald-500/25">
-              Ledger-verified
-            </span>
+            {reconciled === true && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-400 border border-emerald-500/25"
+                    title={`Per-trade sum matches the database total (delta ${usd(perf?.ledger_status?.delta_usd)})`}>
+                Ledger-verified
+              </span>
+            )}
+            {reconciled === false && (
+              <span className="inline-flex items-center gap-1 rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-400 border border-rose-500/25">
+                Ledger mismatch {usd(perf?.ledger_status?.delta_usd)}
+              </span>
+            )}
           </div>
         </div>
 
@@ -117,11 +128,11 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
           Core scanner: {scanInfo.text}
         </div>
 
-        {/* Core Gross Made vs Lost summary (Strictly risk-adjusted) */}
-        {(coreGrossMade > 0 || coreGrossLost < 0) && (
+        {/* Core gross made vs lost (net return x $1,000 per trade) */}
+        {coreGrossMade != null && coreGrossLost != null && (coreGrossMade > 0 || coreGrossLost < 0) && (
           <div className="mt-2.5 pt-2 border-t border-emerald-500/15 flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1">
-              Made: <span className="font-bold text-emerald-400">+{usd(coreGrossMade).replace("+", "")}</span>
+              Made: <span className="font-bold text-emerald-400">{usd(coreGrossMade)}</span>
             </span>
             <span className="flex items-center gap-1">
               Lost: <span className="font-bold text-rose-400">{usd(coreGrossLost)}</span>
@@ -142,7 +153,7 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
             </div>
             <div>
               <div className="text-xs font-semibold text-white">Flash Bot Incubator</div>
-              <div className="text-[10px] text-slate-400">1h crypto scalper · paper sandbox</div>
+              <div className="text-[10px] text-slate-400">15m / 1h crypto scalper · paper sandbox · last close {flash?.last_closed_at ? new Date(flash.last_closed_at.replace(" ", "T")).toLocaleString() : "—"}</div>
             </div>
           </div>
           <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-500/25">
@@ -156,8 +167,8 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
             {flash?.hit_rate != null ? `${(flash.hit_rate * 100).toFixed(1)}%` : "—"} hit ·{" "}
             {flash?.profit_factor != null ? `PF ${flash.profit_factor.toFixed(2)}x` : ""}
           </div>
-          <span className={`text-base font-bold tabular-nums ${tone(flash?.realized_pnl_usd ?? 0)}`}>
-            {usd(flash?.realized_pnl_usd ?? 0)}
+          <span className={`text-base font-bold tabular-nums ${tone(flash?.realized_pnl_usd)}`}>
+            {usd(flash?.realized_pnl_usd)}
           </span>
         </div>
 
@@ -165,10 +176,10 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
         {((flash?.gross_profit_usd ?? 0) > 0 || (flash?.gross_loss_usd ?? 0) < 0) && (
           <div className="mt-2 pt-2 border-t border-amber-500/15 flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1">
-              Made: <span className="font-bold text-emerald-400">+{usd(flash?.gross_profit_usd ?? 0).replace("+", "")}</span>
+              Made: <span className="font-bold text-emerald-400">{usd(flash?.gross_profit_usd)}</span>
             </span>
             <span className="flex items-center gap-1">
-              Lost: <span className="font-bold text-rose-400">{usd(flash?.gross_loss_usd ?? 0)}</span>
+              Lost: <span className="font-bold text-rose-400">{usd(flash?.gross_loss_usd)}</span>
             </span>
             <span>
               Win/Loss: <span className="text-white font-medium">{flash?.wins ?? 0}W / {flash?.losses ?? 0}L</span>
@@ -178,7 +189,7 @@ export function CombinedPnl({ refreshKey = 0 }: { refreshKey?: number }) {
       </div>
 
       <p className="mt-3 text-[10.5px] leading-relaxed text-slate-400">
-        Flash operates in an isolated paper sandbox. It is never mixed with Core accounts, ensuring complete accounting integrity.
+        Both accounts value every closed trade the same way: its net return (after fees and slippage) × $1,000. Flash is a separate paper sandbox and is never added to Core.
       </p>
     </Card>
   );

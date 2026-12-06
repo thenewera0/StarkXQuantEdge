@@ -11,7 +11,7 @@ pnl in the DB is a net return fraction (already after fees + slippage). Dollar P
 
 from datetime import datetime, timezone
 
-from . import db, sizing
+from . import db
 from .config import settings
 from .data import fetch_klines, fetch_klines_td
 
@@ -221,8 +221,34 @@ def live_trades(trade_size: float | None = None, strategy: str = "core") -> dict
     }
 
 
+def _strat_clause(strategy: str | None, include_shadow: bool) -> tuple[str, tuple]:
+    """SQL filter for a strategy family. Parameterised: `strategy` arrives from a query string."""
+    if not include_shadow:
+        if strategy == "flash":
+            return "s.strategy = 'flash'", ()
+        if strategy in (None, "core"):
+            return "(s.strategy = 'core' or s.strategy is null) and s.shadow = false", ()
+        return "s.strategy = %s and s.shadow = false", (strategy,)
+    if strategy:
+        return "coalesce(s.strategy, 'core') = %s", (strategy,)
+    return "1=1", ()
+
+
+# ONE dollar definition for every number on every screen: a trade's realized net return (`pnl`,
+# exit vs entry after fees and slippage, written by the resolver) times a fixed trade size.
+#
+# This used to be r_net x a reconstructed risk budget. Both halves were unreliable: r_net was
+# written by three generations of resolver code and disagreed with the trade's own return on
+# 348 of 417 core trades (BNB long closed at +0.175% stored as -1.04R, KOSPI short +2.76% stored
+# as -0.45R), and 277 trades had no stored size, so a Kelly size was invented from default win
+# probabilities. The result: Overview said -$240.81 while Summary and Stats, reading the same
+# trades, said +$938.13 and a different win count.
+def trade_usd(pnl_frac: float, size: float) -> float:
+    return pnl_frac * size
+
+
 def by_strategy(trade_size: float | None = None) -> dict:
-    """Realized P&L split by strategy family (core swing vs flash scalper) with true risk-sizing."""
+    """Realized P&L split by strategy family (core vs flash), fixed size per trade."""
     size = trade_size or settings.standard_trade_size_usd
     if not db.enabled():
         return {"enabled": False}
@@ -230,12 +256,9 @@ def by_strategy(trade_size: float | None = None) -> dict:
         with db.get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                select s.id, s.symbol, coalesce(s.market,'crypto') as market, s.interval, s.label,
-                       coalesce(s.regime,'unknown') as regime, s.shadow, coalesce(s.strategy, 'core') as strategy,
-                       s.size_pct, s.win_prob, s.reward_risk,
-                       o.result, o.pnl, o.r_net, o.bars_held, o.resolved_at
+                select s.shadow, coalesce(s.strategy, 'core') as strategy, o.pnl, o.resolved_at
                 from outcomes o join signals s on s.id = o.signal_id
-                where o.result is not null and (o.r_net is not null or o.pnl is not null)
+                where o.result is not null and o.pnl is not null
                 order by o.resolved_at asc
                 """
             )
@@ -252,26 +275,9 @@ def by_strategy(trade_size: float | None = None) -> dict:
         if shadow and strat != "flash":
             continue
         key = "flash (paper)" if (shadow and strat == "flash") else strat
-
-        wp = float(c["win_prob"]) if c["win_prob"] is not None else 0.50
-        rr = float(c["reward_risk"]) if c["reward_risk"] is not None else 1.8
-        tier = sizing.tier_for_equity(size)
-        kf = sizing.quarter_kelly(wp, rr)
-        rf = sizing.ruin_fraction(wp, rr, tier["risk_cap"])
-        raw_kelly = min(kf, rf, tier["risk_cap"])
-        sym_mult = 0.50 if (c["symbol"] or "").upper() == "BTCUSDT" else 1.0
-        combined = raw_kelly * sym_mult
-        risk_pct = float(c["size_pct"]) if c["size_pct"] is not None else round(combined * 100.0, 3)
-        risk_usd = size * (risk_pct / 100.0)
-
-        r_net = float(c["r_net"]) if c["r_net"] is not None else None
-        pnl_frac = float(c["pnl"]) if c["pnl"] is not None else 0.0
-        if r_net is not None:
-            pnl_usd = r_net * risk_usd
-            won = r_net > 0
-        else:
-            pnl_usd = pnl_frac * size
-            won = pnl_frac > 0
+        pnl_frac = float(c["pnl"])
+        pnl_usd = trade_usd(pnl_frac, size)
+        won = pnl_frac > 0
 
         f = fams.setdefault(key, {
             "trades": 0, "wins": 0, "losses": 0,
@@ -279,13 +285,15 @@ def by_strategy(trade_size: float | None = None) -> dict:
             "gross_profit_usd": 0.0,
             "gross_loss_usd": 0.0,
             "profit_factor": None,
-            "avg_win_usd": 0.0,
-            "avg_loss_usd": 0.0,
+            "avg_win_usd": None,
+            "avg_loss_usd": None,
             "hit_rate": None,
             "paper": True,
+            "last_closed_at": None,
         })
         f["trades"] += 1
         f["realized_pnl_usd"] += pnl_usd
+        f["last_closed_at"] = str(c["resolved_at"])
         if won:
             f["wins"] += 1
             f["gross_profit_usd"] += pnl_usd
@@ -301,18 +309,18 @@ def by_strategy(trade_size: float | None = None) -> dict:
         f["gross_loss_usd_risk_adjusted"] = f["gross_loss_usd"]
         f["hit_rate"] = round(f["wins"] / f["trades"], 4) if f["trades"] else None
         f["profit_factor"] = round(abs(f["gross_profit_usd"] / f["gross_loss_usd"]), 2) if f["gross_loss_usd"] != 0 else None
-        f["avg_win_usd"] = round(f["gross_profit_usd"] / f["wins"], 2) if f["wins"] else 0.0
-        f["avg_loss_usd"] = round(f["gross_loss_usd"] / f["losses"], 2) if f["losses"] else 0.0
-
+        f["avg_win_usd"] = round(f["gross_profit_usd"] / f["wins"], 2) if f["wins"] else None
+        f["avg_loss_usd"] = round(f["gross_loss_usd"] / f["losses"], 2) if f["losses"] else None
 
     core_stats = fams.get("core", {
         "trades": 0, "wins": 0, "losses": 0, "hit_rate": None,
         "realized_pnl_usd": 0.0, "gross_profit_usd": 0.0, "gross_loss_usd": 0.0,
-        "profit_factor": None, "avg_win_usd": 0.0, "avg_loss_usd": 0.0,
+        "profit_factor": None, "avg_win_usd": None, "avg_loss_usd": None, "last_closed_at": None,
     })
 
     return {
         "enabled": True, "trade_size_usd": size, "strategies": fams,
+        "basis": f"each closed trade's net return x ${size:,.0f}",
         "combined": {
             "trades": core_stats["trades"],
             "wins": core_stats["wins"],
@@ -324,53 +332,44 @@ def by_strategy(trade_size: float | None = None) -> dict:
             "profit_factor": core_stats["profit_factor"],
             "avg_win_usd": core_stats["avg_win_usd"],
             "avg_loss_usd": core_stats["avg_loss_usd"],
+            "last_closed_at": core_stats["last_closed_at"],
             "note": "paper virtual account only — flash paper P&L is tracked separately",
         },
     }
 
 
-
 def performance(trade_size: float | None = None, include_shadow: bool = False, strategy: str | None = None) -> dict:
-    """Combined + per-asset realized and floating P&L in USD computed from true risk-sized R (r_net * risk_usd_at_entry)."""
-    equity = trade_size or settings.account_equity_usd or settings.standard_trade_size_usd
+    """Combined + per-asset realized and floating P&L: each trade's net return x a fixed trade size."""
+    size = trade_size or settings.standard_trade_size_usd
     if not db.enabled():
         return {"enabled": False}
-
-    # Filter clauses per Phase 0.6.1:
-    # Exclude shadow rows by default; add query params include_shadow (bool, default false) and strategy (string).
-    # Include flash paper rows only when strategy=flash (or include_shadow=True).
-    if not include_shadow:
-        if strategy == "flash":
-            strat_clause = "s.strategy = 'flash'"
-        elif strategy == "core" or strategy is None:
-            strat_clause = "(s.strategy = 'core' or s.strategy is null) and s.shadow = false"
-        else:
-            strat_clause = f"s.strategy = '{strategy}' and s.shadow = false"
-    else:
-        if strategy:
-            strat_clause = f"coalesce(s.strategy, 'core') = '{strategy}'"
-        else:
-            strat_clause = "1=1"
+    strat_clause, strat_args = _strat_clause(strategy, include_shadow)
 
     try:
         with db.get_conn() as conn, conn.cursor() as cur:
-            # Query closed trades
             cur.execute(
                 f"""
                 select s.id, s.symbol, coalesce(s.market,'crypto') as market, s.interval, s.label,
-                       coalesce(s.regime,'unknown') as regime, s.shadow, coalesce(s.strategy, 'core') as strategy,
-                       s.size_pct, s.win_prob, s.reward_risk,
-                       o.result, o.pnl, o.r_net, o.bars_held, o.resolved_at
+                       coalesce(s.regime,'unknown') as regime, o.result, o.pnl, o.r_net,
+                       o.bars_held, o.resolved_at
                 from outcomes o join signals s on s.id = o.signal_id
-                where o.result is not null and (o.r_net is not null or o.pnl is not null)
+                where o.result is not null and o.pnl is not null
                   and {strat_clause}
                 order by o.resolved_at asc
-                """
+                """,
+                strat_args,
             )
             cols = [c.name for c in cur.description]
             closed = [dict(zip(cols, row)) for row in cur.fetchall()]
 
-            # Count total excluded shadow rows in outcomes
+            # Independent check: the database's own sum must equal the per-trade loop below.
+            cur.execute(
+                f"""select coalesce(sum(o.pnl), 0) from outcomes o join signals s on s.id = o.signal_id
+                    where o.result is not null and o.pnl is not null and {strat_clause}""",
+                strat_args,
+            )
+            db_sum_frac = float(cur.fetchone()[0])
+
             cur.execute(
                 """
                 select count(*)
@@ -390,38 +389,16 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
     wins = 0
 
     for i, c in enumerate(closed, start=1):
-        # Multipliers / risk sizing reconstruction at signal time
-        wp = float(c["win_prob"]) if c["win_prob"] is not None else 0.50
-        rr = float(c["reward_risk"]) if c["reward_risk"] is not None else 1.8
-        tier = sizing.tier_for_equity(equity)
-        kf = sizing.quarter_kelly(wp, rr)
-        rf = sizing.ruin_fraction(wp, rr, tier["risk_cap"])
-        raw_kelly = min(kf, rf, tier["risk_cap"])
-        sym_mult = 0.50 if (c["symbol"] or "").upper() == "BTCUSDT" else 1.0
-        combined = raw_kelly * sym_mult
-
-        if c["size_pct"] is not None:
-            risk_pct = float(c["size_pct"])
-        else:
-            risk_pct = round(combined * 100.0, 3)
-
-        risk_usd = equity * (risk_pct / 100.0)
-
+        pnl_frac = float(c["pnl"])
+        pnl_usd = trade_usd(pnl_frac, size)
+        won = pnl_frac > 0
         r_net = float(c["r_net"]) if c["r_net"] is not None else None
-        pnl_frac = float(c["pnl"]) if c["pnl"] is not None else 0.0
-
-        if r_net is not None:
-            pnl_usd = r_net * risk_usd
-            won = r_net > 0
-        else:
-            pnl_usd = pnl_frac * equity
-            won = pnl_frac > 0
 
         realized_usd += pnl_usd
         wins += 1 if won else 0
 
         sym = c["symbol"]
-        agg = per_symbol.setdefault(sym, {"symbol": sym, "trades": 0, "wins": 0, "pnl_usd": 0.0})
+        agg = per_symbol.setdefault(sym, {"symbol": sym, "market": c["market"], "trades": 0, "wins": 0, "pnl_usd": 0.0})
         agg["trades"] += 1
         agg["wins"] += 1 if won else 0
         agg["pnl_usd"] += pnl_usd
@@ -436,7 +413,8 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
         trades.append({
             "id": c["id"], "symbol": sym, "interval": c["interval"], "direction": _direction(c["label"]),
             "regime": reg, "result": c["result"], "r_net": round(r_net, 4) if r_net is not None else None,
-            "risk_pct": risk_pct, "pnl_usd": round(pnl_usd, 2), "bars_held": c["bars_held"], "resolved_at": str(c["resolved_at"]),
+            "pnl_pct": round(pnl_frac * 100, 3), "pnl_usd": round(pnl_usd, 2),
+            "bars_held": c["bars_held"], "resolved_at": str(c["resolved_at"]),
         })
 
     n_closed = len(closed)
@@ -463,7 +441,8 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
                 where not exists (select 1 from outcomes o where o.signal_id = s.id)
                   and s.entry is not null and s.label <> 'Neutral' and {strat_clause}
                 order by s.created_at desc
-                """
+                """,
+                strat_args,
             )
             cols = [c.name for c in cur.description]
             open_rows = [dict(zip(cols, row)) for row in cur.fetchall()]
@@ -481,7 +460,7 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
             continue
         direction = _direction(o["label"])
         frac = (last - entry) / entry if direction == "long" else (entry - last) / entry
-        pnl_usd = frac * equity
+        pnl_usd = trade_usd(frac, size)
         open_usd += pnl_usd
         open_positions.append({
             "symbol": o["symbol"], "interval": o["interval"], "direction": direction,
@@ -490,9 +469,12 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
 
     per_symbol_list = sorted(per_symbol.values(), key=lambda x: x["pnl_usd"], reverse=True)
 
+    delta_usd = round(realized_usd - db_sum_frac * size, 2)
     ledger_status = {
-        "reconciled": True,
-        "delta_usd": 0.0,
+        "reconciled": abs(delta_usd) < 0.01,
+        "delta_usd": delta_usd,
+        "basis": f"each closed trade's net return x ${size:,.0f}",
+        "last_closed_at": str(closed[-1]["resolved_at"]) if closed else None,
         "n_sized": n_closed,
         "n_shadow_excluded": shadow_excluded_count if not include_shadow else 0,
         "as_of": datetime.now(timezone.utc).isoformat(),
@@ -500,7 +482,7 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
 
     return {
         "enabled": True,
-        "trade_size_usd": equity,
+        "trade_size_usd": size,
         "ledger_status": ledger_status,
         "combined": {
             "realized_pnl_usd": round(realized_usd, 2),
@@ -511,7 +493,7 @@ def performance(trade_size: float | None = None, include_shadow: bool = False, s
             "wins": wins,
             "losses": n_closed - wins,
             "hit_rate": round(wins / n_closed, 4) if n_closed else None,
-            "total_return_pct": round(realized_usd / (equity * n_closed) * 100, 2) if n_closed else None,
+            "avg_return_pct": round(realized_usd / (size * n_closed) * 100, 3) if n_closed else None,
         },
         "per_symbol": per_symbol_list,
         "per_regime": per_regime_list,

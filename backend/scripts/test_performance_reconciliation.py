@@ -1,7 +1,9 @@
-"""Test: /performance endpoint dollar P&L matches audit_ledger_equity.py to the cent.
+"""Test: every P&L number on every screen comes from ONE definition and agrees to the cent.
 
-Mandated by Phase 0.6.1:
-"/performance total must equal audit_ledger_equity.py total to the cent for the same filters; CI must fail otherwise."
+Before 2026-12-06 the Overview (/performance, /performance/by-strategy) priced trades as
+r_net x a reconstructed Kelly risk budget while the Summary panel and /stats priced the same trades
+as net return x $1,000. Same 417 trades, two answers: -$240.81 and +$938.13, and two win counts
+(160 vs 168). This fails if any endpoint drifts from the database's own sum again.
 """
 
 from __future__ import annotations
@@ -14,81 +16,57 @@ backend_dir = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(backend_dir))
 load_dotenv(backend_dir / ".env")
 
-from app import db, performance, sizing
-from app.config import settings
+from app import db, performance, persistence
+
+SIZE = 1000.0
+CORE = "(s.strategy = 'core' or s.strategy is null) and s.shadow = false"
 
 
 def main() -> int:
     if not db.enabled():
         print("SKIP: Database not connected.")
         return 0
+    fails = 0
 
-    print("======================================================================")
-    print("TEST: /performance LEDGER RECONCILIATION INTEGRITY CHECK")
-    print("======================================================================")
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal fails
+        print(f"  {'PASS' if ok else 'FAIL'}  {name} {detail}")
+        fails += 0 if ok else 1
 
-    equity = settings.account_equity_usd  # 1000.0
-
-    # 1. Compute ground truth from raw DB query under same filter (core live: shadow=False)
     with db.get_conn() as conn, conn.cursor() as cur:
-        cur.execute("""
-            select s.id, s.symbol, s.win_prob, s.reward_risk, s.size_pct,
-                   o.r_net, o.pnl, s.shadow, coalesce(s.strategy, 'core') as strategy
-            from outcomes o
-            join signals s on o.signal_id = s.id
-            where o.result is not null and (o.r_net is not null or o.pnl is not null)
-              and (s.strategy = 'core' or s.strategy is null) and s.shadow = false
-            order by o.resolved_at asc
-        """)
-        cols = [c.name for c in cur.description]
-        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        cur.execute(f"""select count(*), count(*) filter (where o.pnl > 0), coalesce(sum(o.pnl), 0)
+                        from outcomes o join signals s on s.id = o.signal_id
+                        where o.result is not null and o.pnl is not null and {CORE}""")
+        n, wins, s_pnl = cur.fetchone()
+        cur.execute("""select count(*), coalesce(sum(o.pnl), 0) from outcomes o join signals s on s.id = o.signal_id
+                       where o.result is not null and o.pnl is not null and s.strategy = 'flash'""")
+        fn, f_pnl = cur.fetchone()
+    gt = round(float(s_pnl) * SIZE, 2)
+    fgt = round(float(f_pnl) * SIZE, 2)
+    print(f"ground truth core: {n} trades, {wins} wins, ${gt:+.2f} | flash: {fn} trades, ${fgt:+.2f}")
 
-    gt_total = 0.0
-    for r in rows:
-        wp = float(r["win_prob"]) if r["win_prob"] is not None else 0.50
-        rr = float(r["reward_risk"]) if r["reward_risk"] is not None else 1.8
-        tier = sizing.tier_for_equity(equity)
-        kf = sizing.quarter_kelly(wp, rr)
-        rf = sizing.ruin_fraction(wp, rr, tier["risk_cap"])
-        raw_kelly = min(kf, rf, tier["risk_cap"])
-        sym_mult = 0.50 if (r["symbol"] or "").upper() == "BTCUSDT" else 1.0
-        combined = raw_kelly * sym_mult
+    perf = performance.performance(trade_size=SIZE)
+    bys = performance.by_strategy(SIZE)
+    summ = performance.summary(SIZE)
+    stats = persistence.accuracy_stats(strategy="core")
+    fperf = performance.performance(trade_size=SIZE, strategy="flash")
 
-        if r["size_pct"] is not None:
-            risk_pct = float(r["size_pct"])
-        else:
-            risk_pct = round(combined * 100.0, 3)
+    check("/performance core P&L", abs(perf["combined"]["realized_pnl_usd"] - gt) < 0.01, f"{perf['combined']['realized_pnl_usd']}")
+    check("/performance/by-strategy core P&L", abs(bys["strategies"]["core"]["realized_pnl_usd"] - gt) < 0.01, f"{bys['strategies']['core']['realized_pnl_usd']}")
+    check("/summary all-time P&L", abs(summ["all_time"]["realized_pnl_usd"] - gt) < 0.01, f"{summ['all_time']['realized_pnl_usd']}")
+    check("trade counts agree", perf["combined"]["closed_trades"] == bys["strategies"]["core"]["trades"] == summ["all_time"]["trades"] == stats["resolved"] == n)
+    check("win counts agree", perf["combined"]["wins"] == bys["strategies"]["core"]["wins"] == summ["all_time"]["wins"] == stats["wins"] == wins,
+          f"{perf['combined']['wins']} {bys['strategies']['core']['wins']} {summ['all_time']['wins']} {stats['wins']} {wins}")
+    check("ledger_status.reconciled is computed, not asserted", perf["ledger_status"]["reconciled"] is True and perf["ledger_status"]["delta_usd"] == 0.0)
+    flash_key = "flash (paper)" if "flash (paper)" in bys["strategies"] else "flash"
+    check("flash P&L agrees across endpoints", abs(fperf["combined"]["realized_pnl_usd"] - fgt) < 0.01
+          and abs(bys["strategies"][flash_key]["realized_pnl_usd"] - fgt) < 0.01,
+          f"{fperf['combined']['realized_pnl_usd']} {bys['strategies'][flash_key]['realized_pnl_usd']}")
+    inj = performance.performance(trade_size=SIZE, strategy="x' or '1'='1")
+    check("strategy filter is parameterised (no SQL injection)", inj.get("combined", {}).get("closed_trades") == 0)
 
-        risk_usd = equity * (risk_pct / 100.0)
-
-        if r["r_net"] is not None:
-            pnl = float(r["r_net"]) * risk_usd
-        else:
-            pnl = float(r["pnl"]) * equity
-        gt_total += pnl
-
-    gt_total_rounded = round(gt_total, 2)
-
-    # 2. Call /performance endpoint logic
-    perf_data = performance.performance(trade_size=equity, include_shadow=False, strategy="core")
-    endpoint_total = perf_data["combined"]["realized_pnl_usd"]
-
-    delta = abs(endpoint_total - gt_total_rounded)
-    print(f"Ground Truth Realized P&L:  ${gt_total_rounded:+.2f} USD (n={len(rows)})")
-    print(f"/performance Realized P&L:  ${endpoint_total:+.2f} USD (n={perf_data['combined']['closed_trades']})")
-    print(f"Reconciliation Delta:       ${delta:.4f} USD")
-
-    # 3. Assert exact match to the cent (< $0.01)
-    if delta >= 0.01:
-        print(f"FAILED: /performance total (${endpoint_total:.2f}) does not match ground truth (${gt_total_rounded:.2f})!")
-        return 1
-
-    # 4. Check ledger_status badge payload
-    status = perf_data.get("ledger_status", {})
-    assert status.get("reconciled") is True, "ledger_status.reconciled must be True"
-    assert status.get("delta_usd") == 0.0, "ledger_status.delta_usd must be 0.0"
-    print("SUCCESS: /performance reconciled to ground truth to the cent. CI check passed.\n")
-    return 0
+    print("SUCCESS" if not fails else f"FAILED ({fails})")
+    return 1 if fails else 0
 
 
 if __name__ == "__main__":

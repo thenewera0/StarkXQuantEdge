@@ -7,7 +7,7 @@ import {
   AssetAllocation,
   TopPerformers,
   RecentTransactions,
-  AIInsightsWidget,
+  EngineActivity,
 } from "@/components/DashboardComponents";
 import { fetchSignal, fetchSignalLite, fetchDecision, type Signal, type Decision, type EmittedSignal } from "@/lib/api";
 import { SignalCard } from "@/components/SignalCard";
@@ -220,7 +220,7 @@ export default function Dashboard() {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <AssetAllocation />
               <TopPerformers />
-              <AIInsightsWidget />
+              <EngineActivity />
             </div>
           </div>
         </>

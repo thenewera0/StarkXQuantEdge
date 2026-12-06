@@ -116,6 +116,11 @@ def _load_close(symbol: str, bars: int) -> pd.Series | None:
         close = df["close"].astype(float)
         idx = pd.to_datetime(close.index)
         idx = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+        # Bars are stamped at their CLOSE. A stamp still in the future is today's unfinished bar:
+        # its "close" is a live price. Marking a book on it labelled the first paper day 2026-12-07
+        # while it was still 2026-12-06.
+        done = idx <= pd.Timestamp.now(tz="UTC")
+        close, idx = close[done], idx[done]
         close.index = idx.normalize()
         close = close[~close.index.duplicated(keep="last")].sort_index()
         return close if len(close) > max(LOOKBACKS) + VOL_WINDOW else None

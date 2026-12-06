@@ -421,7 +421,7 @@ export async function fetchFlashTrades(
   return res.json();
 }
 
-export type SymbolPnl = { symbol: string; trades: number; wins: number; pnl_usd: number };
+export type SymbolPnl = { symbol: string; market?: string; trades: number; wins: number; pnl_usd: number };
 export type RegimePnl = { regime: string; trades: number; wins: number; pnl_usd: number; hit_rate: number | null };
 export type LegacyEquityPoint = { i: number; cum_pnl_usd: number; time: string | null };
 
@@ -437,7 +437,7 @@ export type Performance = {
     wins: number;
     losses: number;
     hit_rate: number | null;
-    total_return_pct: number | null;
+    avg_return_pct: number | null;
   };
   ledger_status?: LedgerStatus;
   per_symbol?: SymbolPnl[];
@@ -455,6 +455,8 @@ export interface LedgerStatus {
   n_sized: number;
   n_shadow_excluded: number;
   as_of: string;
+  basis?: string;
+  last_closed_at?: string | null;
 }
 
 export type ScannerStatus = {
@@ -713,12 +715,13 @@ export type StrategyStats = {
   gross_win_usd_risk_adjusted?: number;
   gross_loss_usd_risk_adjusted?: number;
   profit_factor?: number | null;
-  avg_win_usd?: number;
-  avg_loss_usd?: number;
+  avg_win_usd?: number | null;
+  avg_loss_usd?: number | null;
   paper?: boolean;
+  last_closed_at?: string | null;
 };
 export type ByStrategy = {
-  enabled: boolean; trade_size_usd?: number;
+  enabled: boolean; trade_size_usd?: number; basis?: string;
   strategies?: Record<string, StrategyStats>;
   combined?: StrategyStats & { note?: string };
 };

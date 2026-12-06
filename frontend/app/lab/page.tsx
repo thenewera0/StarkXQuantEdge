@@ -690,7 +690,7 @@ export default function LabPage() {
               <div className="p-3 rounded-[8px] bg-[#0B0F14] border border-[#1E2733]">
                 <span className="text-[10px] text-[#8B98A9] block">Total Virtual Equity</span>
                 <span className="text-base font-bold text-white">
-                  ${portfolio?.totalEquityUsd.toLocaleString() ?? "150,000"}
+                  {portfolio?.totalEquityUsd != null ? `$${portfolio.totalEquityUsd.toLocaleString()}` : "—"}
                 </span>
               </div>
               <div className="p-3 rounded-[8px] bg-[#0B0F14] border border-[#1E2733]">
