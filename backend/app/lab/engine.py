@@ -41,8 +41,10 @@ _TF_SECONDS = {"5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 # Typical perp funding per 8h. Charged pro rata per resolver bar (it used to be charged in FULL on
 # every tick: at 5-minute ticks that is 96x the real rate, ~5.8% of notional over a 48h hold).
 _FUNDING_8H = 0.0001
-# Strategies built for NSE index data. The Lab's feed is crypto perps only, so running them would
-# score Indian-index logic on crypto prices. They stay registered but paused until a feed exists.
+# NSE strategies. The Lab's feed is crypto perps only, and all three were replayed on real NSE
+# history (2026-12-06, scripts/research_nse.py) and FAILED net of Indian costs. They also could
+# never have fired: they built Signals with fields the model does not have (fixed). Paused; the
+# one NSE strategy that survived testing runs separately in app/nse_paper.py.
 _NO_FEED_PREFIXES = ("nse_",)
 _candle_cache: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
 
@@ -115,7 +117,9 @@ class LabEngine:
             if v["strategy_id"].startswith(_NO_FEED_PREFIXES) and v["status"] == "active":
                 v["status"] = "paused"
                 v["paused_at"] = datetime.now(timezone.utc).isoformat()
-                v["pause_reason"] = "No NSE intraday feed wired into the Lab (crypto perps only)"
+                v["pause_reason"] = ("Failed the historical test on NSE data (scripts/research_nse.py): "
+                                     "ORB 15m -0.06%/trade, RS 1h -0.04%, BankNifty spread t=0.67. "
+                                     "The NSE strategy that passed runs in app/nse_paper.py")
                 self.storage.save_variant(v)
         # Positions filed under a variant that does not exist (the old l6 "<vid>_short") can never
         # be evaluated or capped. Close the books on them.

@@ -342,8 +342,8 @@ export function Header() {
               <span className={nseStatus.is_open ? "text-emerald-400" : "text-amber-400"}>
                 {nseStatus.is_open ? "NSE OPEN" : "NSE CLOSED"}
               </span>
-              <span className="text-slate-400">NIFTY: <b className="text-white">{Number(nseStatus.nifty?.price || 24350).toLocaleString("en-IN")}</b></span>
-              <span className="text-slate-400">PCR: <b className="text-[#00d4ff]">{nseStatus.pcr_oi}</b></span>
+              <span className="text-slate-400">NIFTY: <b className="text-white">{nseStatus.nifty?.price != null ? Number(nseStatus.nifty.price).toLocaleString("en-IN") : "—"}</b></span>
+              <span className="text-slate-400">PCR: <b className="text-[#00d4ff]">{nseStatus.pcr_oi ?? "—"}</b></span>
             </div>
           </div>
         )}

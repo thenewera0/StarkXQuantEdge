@@ -909,6 +909,28 @@ export async function fetchPaperBooks(): Promise<PaperBooks> {
   return res.json();
 }
 
+// ---- NSE index RSI(2) pullback (paper) ----
+export type NseIndexState = {
+  symbol: string; primary?: boolean; error?: string;
+  state?: { session: string; close: number; sma200: number; sma5: number; rsi2: number; uptrend: boolean; entry_signal: boolean };
+  backtest?: { from?: string; to?: string; trades: number; per_year?: number; hit_rate?: number; net_per_trade?: number; t_stat?: number };
+};
+export type NseTrade = {
+  symbol: string; opened_day: string; entry: number; status: "open" | "closed";
+  closed_day: string | null; exit_px: number | null; sessions: number | null;
+  net_pct: number | null; reason: string | null; pnl_inr?: number;
+};
+export type NsePaper = {
+  strategy: string; rules: string[]; failed_tests: string[];
+  indices: Record<string, NseIndexState>;
+  paper: { notional_inr: number; open: NseTrade[]; closed: NseTrade[]; closed_count: number; net_pnl_inr: number };
+};
+export async function fetchNsePaper(): Promise<NsePaper> {
+  const res = await fetch(`${API_BASE}/nse/paper`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Backend ${res.status}`);
+  return res.json();
+}
+
 // ---- StarkX Lab API Client ----
 export type Tier = "T0" | "T1" | "T2" | "T3";
 export type VariantStatus = "active" | "paused" | "retired";
@@ -1010,15 +1032,18 @@ export interface NSEMarketStatus {
   status_color: string;
   entry_permitted: boolean;
   mis_squareoff_active: boolean;
-  nifty: { symbol?: string; price: number; change_pct: number };
-  banknifty: { symbol?: string; price: number; change_pct: number };
-  india_vix: { symbol?: string; price: number; change_pct: number };
-  pcr_oi: number;
-  pcr_change_oi: number;
-  atm_iv: number;
-  max_pain: number;
-  call_wall: number;
-  put_floor: number;
+  nifty: { symbol?: string; price: number; change_pct: number } | null;
+  banknifty: { symbol?: string; price: number; change_pct: number } | null;
+  india_vix: { symbol?: string; price: number; change_pct: number } | null;
+  // null when the feed is unavailable — never a made-up number
+  pcr_oi: number | null;
+  pcr_change_oi: number | null;
+  atm_iv: number | null;
+  max_pain: number | null;
+  call_wall: number | null;
+  put_floor: number | null;
+  chain_available?: boolean;
+  chain_error?: string | null;
 }
 
 export async function fetchNseStatus(): Promise<NSEMarketStatus> {

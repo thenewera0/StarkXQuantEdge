@@ -137,6 +137,21 @@ async def lifespan(app: FastAPI):
                                replace_existing=True, max_instances=1, misfire_grace_time=6 * 3600)
             _scheduler.add_job(_books_job, "date", run_date=_dt2.now() + _td2(minutes=3),
                                id="paper_books_boot", replace_existing=True)
+        # NSE index RSI(2) pullback paper ledger: after the NSE close (15:50 IST = 10:20 UTC),
+        # weekdays, plus a catch-up after boot.
+        if settings.nse_paper_enabled:
+            def _nse_job() -> None:
+                from . import nse_paper as _nse
+                try:
+                    logger.info("nse paper: %s", _nse.run_daily())
+                except Exception:
+                    logger.exception("nse paper job failed")
+            from datetime import datetime as _dt3, timedelta as _td3, timezone as _tz3
+            _scheduler.add_job(_nse_job, "cron", day_of_week="mon-fri", hour=10, minute=20,
+                               timezone=_tz3.utc, id="nse_paper", replace_existing=True,
+                               max_instances=1, misfire_grace_time=6 * 3600)
+            _scheduler.add_job(_nse_job, "date", run_date=_dt3.now() + _td3(minutes=4),
+                               id="nse_paper_boot", replace_existing=True)
         # Funding-carry arbitrage detector (hourly; funding updates slowly).
         if settings.arb_funding_enabled:
             def _arb_job() -> None:
@@ -432,6 +447,13 @@ def investments_books_paper() -> dict:
     return allocation_books.paper_record()
 
 
+@app.get("/nse/paper")
+def nse_paper() -> dict:
+    """NSE index RSI(2) pullback: live state, forward paper ledger, 12-year backtest."""
+    from . import nse_paper as _nse
+    return _nse.overview()
+
+
 @app.get("/risk/exposure")
 def risk_exposure() -> dict:
     """The live risk state: gross exposure, the ceiling, and the drawdown throttle.
@@ -544,35 +566,39 @@ def nse_status() -> dict:
 
     session = market_hours.get_market_session_state()
 
-    # Fetch live quotes for major Indian benchmarks
-    q_nifty = yahoo.quote("^NSEI") or {"price": 24350.0, "change_pct": 0.45}
-    q_bank = yahoo.quote("^NSEBANK") or {"price": 51400.0, "change_pct": 0.62}
-    q_vix = yahoo.quote("^INDIAVIX") or {"price": 13.85, "change_pct": -1.2}
+    # Live quotes. None when a feed fails — these used to fall back to invented prices
+    # (Nifty 24,350, BankNifty 51,400, VIX 13.85) that the dashboard showed as real.
+    q_nifty = yahoo.quote("^NSEI")
+    q_bank = yahoo.quote("^NSEBANK")
+    q_vix = yahoo.quote("^INDIAVIX")
 
-    # Fetch option chain metrics (with synthetic fallback)
+    # Option chain. nseindia.com blocks most cloud IPs, so this is often unavailable in
+    # production. It used to be replaced by a fabricated chain (PCR 1.05, max pain 24,350, call
+    # wall 24,500, put floor 24,200); now it is reported as unavailable.
+    chain: dict = {}
+    chain_error = None
     try:
-        chain = nse_free.fetch_index_option_chain("NIFTY")
-    except Exception:
-        chain = {
-            "pcr_oi": 1.05,
-            "pcr_change_oi": 1.12,
-            "atm_straddle_iv": q_vix.get("price", 13.8),
-            "max_pain_strike": 24350.0,
-            "call_wall_strike": 24500.0,
-            "put_floor_strike": 24200.0,
-        }
+        chain = nse_free.fetch_index_option_chain("NIFTY") or {}
+    except Exception as exc:  # noqa: BLE001
+        chain_error = str(exc)[:200]
+    if chain.get("is_synthetic"):
+        # The adapter's fallback is a made-up chain (PCR pinned at 1.05, max pain = ATM strike).
+        # Useful for offline tests, never for display or for a trading decision.
+        chain, chain_error = {}, "NSE option chain unavailable (nseindia.com unreachable or closed)"
 
     return {
         **session,
         "nifty": q_nifty,
         "banknifty": q_bank,
         "india_vix": q_vix,
-        "pcr_oi": chain.get("pcr_oi", 1.05),
-        "pcr_change_oi": chain.get("pcr_change_oi", 1.10),
-        "atm_iv": chain.get("atm_straddle_iv", 13.8),
-        "max_pain": chain.get("max_pain_strike", 24350.0),
-        "call_wall": chain.get("call_wall_strike", 24500.0),
-        "put_floor": chain.get("put_floor_strike", 24200.0),
+        "chain_available": bool(chain),
+        "chain_error": chain_error,
+        "pcr_oi": chain.get("pcr_oi"),
+        "pcr_change_oi": chain.get("pcr_change_oi"),
+        "atm_iv": chain.get("atm_straddle_iv"),
+        "max_pain": chain.get("max_pain_strike"),
+        "call_wall": chain.get("call_wall_strike"),
+        "put_floor": chain.get("put_floor_strike"),
     }
 
 

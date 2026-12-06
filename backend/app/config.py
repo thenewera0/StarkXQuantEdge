@@ -220,6 +220,7 @@ class Settings(BaseSettings):
     scanner_enabled: bool = True
     lab_enabled: bool = True              # StarkX Lab paper sandbox jobs (bar close, resolver, daily)
     paper_books_enabled: bool = True      # daily forward paper ledger: basket / trend / blend
+    nse_paper_enabled: bool = True        # NSE index RSI(2) pullback paper ledger (app/nse_paper.py)
     scanner_interval_minutes: int = 30
     scanner_min_confidence: float = 45.0   # don't double-filter: the EV gate already vetted it
     scanner_categories: str = ""           # Non-crypto categories killed (2026-10-18 audit: forex -1.48R bleed, commodities/indices thin)

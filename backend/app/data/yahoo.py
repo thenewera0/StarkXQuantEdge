@@ -107,8 +107,27 @@ def _range_for(native: str, bars: int) -> str:
 def _get(symbol: str, native: str, bars: int) -> pd.DataFrame:
     """One raw Yahoo call -> OHLCV frame. No caching, no resampling."""
     url = f"{_BASE}/{symbol}"
-    params = {"interval": native, "range": _range_for(native, bars),
+    rng = _range_for(native, bars)
+    params = {"interval": native, "range": rng,
               "includePrePost": "false", "events": "div,splits"}
+    _LABEL_DAYS = {"1d": 1, "5d": 5, "1mo": 31, "3mo": 92, "6mo": 183, "1y": 366, "2y": 731,
+                   "5y": 1827, "10y": 3653}
+    if rng != "max" and _LABEL_DAYS.get(rng, 0) > _MAX_RANGE_DAYS[native]:
+        # Rounding up to the next range label overshoots Yahoo's intraday cap (58 days of 15m
+        # became range=3mo -> HTTP 422). Ask for the exact capped window instead.
+        import time as _t
+        now = int(_t.time())
+        params.pop("range")
+        params["period1"] = now - int(_MAX_RANGE_DAYS[native] * 86400)
+        params["period2"] = now
+    elif rng == "max" and native == "1d":
+        # range=max silently DOWNSAMPLES to monthly bars (measured: 3000 "daily" ^NSEI bars came
+        # back as 232 monthly ones since 2007). An explicit period1/period2 window keeps 1d.
+        import time as _t
+        now = int(_t.time())
+        params.pop("range")
+        params["period1"] = max(0, now - int(bars * 1.5 * 86400))
+        params["period2"] = now
     try:
         resp = httpx.get(url, params=params, headers=_HEADERS, timeout=25.0)
         resp.raise_for_status()

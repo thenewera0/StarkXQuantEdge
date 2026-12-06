@@ -25,6 +25,7 @@ import { InvestmentsPanel } from "@/components/InvestmentsPanel";
 import { AllocationModelPanel } from "@/components/AllocationModelPanel";
 import { RebalancePanel } from "@/components/RebalancePanel";
 import { AllocationBooksPanel } from "@/components/AllocationBooksPanel";
+import { IndiaIndexPanel } from "@/components/IndiaIndexPanel";
 import { UniversePanel } from "@/components/UniversePanel";
 import { RiskPanel } from "@/components/RiskPanel";
 import { PortfolioPanel } from "@/components/PortfolioPanel";
@@ -462,7 +463,10 @@ export default function Dashboard() {
             title="NSE India Equities &amp; F&amp;O Trading Engine"
             subtitle="Live IST market hours, zero-cost public session data, option chain Greek radar, and Section 43(5) tax sleeve."
           />
-          <NSEPanel />
+          <div className="space-y-6">
+            <IndiaIndexPanel />
+            <NSEPanel />
+          </div>
         </>
       )}
     </div>

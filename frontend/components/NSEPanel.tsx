@@ -143,9 +143,13 @@ export function NSEPanel() {
     loadSignal(selectedSymbol, selectedInterval);
   }, [selectedSymbol, selectedInterval, loadSignal]);
 
-  const pcr = nseStatus?.pcr_oi ?? 1.05;
+  // No literal fallbacks (2026-12-06): this panel showed an invented Nifty 23,015 / PCR 1.05 /
+  // max pain 23,000 whenever a feed failed. NSE blocks cloud IPs, so that was the usual case.
+  const pcr = nseStatus?.pcr_oi ?? null;
   const pcrSentiment =
-    pcr >= 1.2
+    pcr == null
+      ? { label: "Option chain unavailable (nseindia.com blocks cloud servers)", color: "text-slate-400" }
+      : pcr >= 1.2
       ? { label: "Strongly Bullish (Heavy Put Writing)", color: "text-[#00E5A8]" }
       : pcr >= 1.0
       ? { label: "Mildly Bullish / Neutral", color: "text-emerald-400" }
@@ -190,7 +194,7 @@ export function NSEPanel() {
                 <Clock size={11} className="text-[#00d4ff]" /> Indian Standard Time
               </div>
               <div className="text-base font-bold text-white tracking-wide">
-                {nseStatus?.ist_clock || "14:45:00 IST"}
+                {nseStatus?.ist_clock || "—"}
               </div>
               <div className="text-[10px] text-slate-400">
                 {nseStatus?.is_open ? "09:15 – 15:30 IST Session" : "Closed (Reopens 09:15 IST)"}
@@ -216,7 +220,7 @@ export function NSEPanel() {
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">NIFTY 50 (^NSEI)</div>
             <div className="mt-1 text-base font-bold text-white font-mono">
-              ₹{Number(nseStatus?.nifty?.price || 23015.55).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              {nseStatus?.nifty?.price != null ? `₹${Number(nseStatus.nifty.price).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}
             </div>
             <div className={`text-[11px] font-medium flex items-center gap-0.5 ${(nseStatus?.nifty?.change_pct || 0) >= 0 ? "text-[#00E5A8]" : "text-[#FF4D6A]"}`}>
               {(nseStatus?.nifty?.change_pct || 0) >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
@@ -228,7 +232,7 @@ export function NSEPanel() {
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">BANK NIFTY (^NSEBANK)</div>
             <div className="mt-1 text-base font-bold text-white font-mono">
-              ₹{Number(nseStatus?.banknifty?.price || 54636.15).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              {nseStatus?.banknifty?.price != null ? `₹${Number(nseStatus.banknifty.price).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}
             </div>
             <div className={`text-[11px] font-medium flex items-center gap-0.5 ${(nseStatus?.banknifty?.change_pct || 0) >= 0 ? "text-[#00E5A8]" : "text-[#FF4D6A]"}`}>
               {(nseStatus?.banknifty?.change_pct || 0) >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
@@ -240,7 +244,7 @@ export function NSEPanel() {
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">INDIA VIX (^INDIAVIX)</div>
             <div className="mt-1 text-base font-bold text-[#FFB020] font-mono">
-              {(nseStatus?.india_vix?.price || 15.4).toFixed(2)}
+              {nseStatus?.india_vix?.price != null ? Number(nseStatus.india_vix.price).toFixed(2) : "—"}
             </div>
             <div className="text-[10px] text-slate-400">Annualized Volatility</div>
           </div>
@@ -248,15 +252,15 @@ export function NSEPanel() {
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">PUT / CALL RATIO (PCR)</div>
             <div className="mt-1 text-base font-bold text-[#00d4ff] font-mono">
-              {pcr.toFixed(2)}
+              {pcr == null ? "—" : pcr.toFixed(2)}
             </div>
-            <div className="text-[10px] text-slate-400">Chg OI: {(nseStatus?.pcr_change_oi || 1.12).toFixed(2)}</div>
+            <div className="text-[10px] text-slate-400">Chg OI: {nseStatus?.pcr_change_oi != null ? Number(nseStatus.pcr_change_oi).toFixed(2) : "—"}</div>
           </div>
 
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">MAX PAIN STRIKE</div>
             <div className="mt-1 text-base font-bold text-white font-mono">
-              {Number(nseStatus?.max_pain || 23000).toLocaleString("en-IN")}
+              {nseStatus?.max_pain != null ? Number(nseStatus.max_pain).toLocaleString("en-IN") : "—"}
             </div>
             <div className="text-[10px] text-slate-400">Option Expiry Anchor</div>
           </div>
@@ -264,9 +268,9 @@ export function NSEPanel() {
           <div className="rounded-xl border border-white/5 bg-[#0a0f1d] p-3">
             <div className="text-[10px] font-mono text-slate-400">KEY S/R RANGE</div>
             <div className="mt-1 text-xs font-bold text-white font-mono flex items-center justify-between">
-              <span className="text-[#00E5A8]">{Number(nseStatus?.put_floor || 22800).toLocaleString("en-IN")}</span>
+              <span className="text-[#00E5A8]">{nseStatus?.put_floor != null ? Number(nseStatus.put_floor).toLocaleString("en-IN") : "—"}</span>
               <span className="text-slate-500">|</span>
-              <span className="text-[#FF4D6A]">{Number(nseStatus?.call_wall || 23200).toLocaleString("en-IN")}</span>
+              <span className="text-[#FF4D6A]">{nseStatus?.call_wall != null ? Number(nseStatus.call_wall).toLocaleString("en-IN") : "—"}</span>
             </div>
             <div className="text-[10px] text-slate-400 flex justify-between">
               <span>Put Floor</span>

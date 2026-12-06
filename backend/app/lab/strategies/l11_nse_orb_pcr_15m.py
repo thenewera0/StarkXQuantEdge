@@ -114,11 +114,15 @@ class NSEOrbPcr15MStrategy:
                 symbol=ctx.symbol,
                 direction=direction,
                 bar_open_time=bar_open_time,
+                # Canonical Lab Signal (models.Signal). These used to pass entry_price /
+                # initial_stop / target_price / timeframe, which Signal does not accept: the
+                # strategy raised TypeError the first time it ever fired.
                 entry_mode="maker",
-                entry_price=round(entry, 2),
-                initial_stop=round(stop, 2),
-                target_price=round(target, 2),
+                stop_atr=round(abs(entry - stop) / max(curr_atr, 1e-9), 4),
+                target_r=round(abs(target - entry) / max(abs(entry - stop), 1e-9), 4),
+                trail_atr=None,
                 max_hold_bars=int(self.params["max_hold_bars"]),
-                timeframe=self.timeframe,
+                meta={"atr": curr_atr, "entry": round(entry, 2), "stop": round(stop, 2),
+                      "target": round(target, 2)},
             )
         ]
