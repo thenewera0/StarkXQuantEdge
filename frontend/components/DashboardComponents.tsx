@@ -142,7 +142,7 @@ export function MetricCards() {
         sub={<>core {coreOpen ?? "—"} · flash {flashOpen ?? "—"} · lab {labOpen ?? "—"}
           {floating != null && <> · floating <span className={tone(floating)}>{usd(floating)}</span></>}</>} />
       <Metric icon={<Radar size={18} />} label="Core Scanner"
-        value={scanInfo.tone === "bad" ? "Error" : scanInfo.tone === "warn" ? "Check" : (scan?.last?.emitted ?? 0) > 0 ? "Signal" : "Watching"}
+        value={scanInfo.tone === "bad" ? "Error" : (scan?.last?.emitted ?? 0) > 0 ? "Signal" : scan?.last?.blocked ? "Blocked" : "Watching"}
         valueClass={scanInfo.tone === "bad" ? "text-[var(--loss)]" : scanInfo.tone === "warn" ? "text-amber-400" : "text-white"}
         sub={scanInfo.text} subClass={scanTone} title={scan?.last?.error_samples?.join(" | ") ?? ""} />
       <Metric icon={<Layers size={18} />} label="Open Lab Positions"

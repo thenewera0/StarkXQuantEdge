@@ -98,8 +98,22 @@ export function RiskPanel({ refreshKey }: { refreshKey?: number }) {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <Stat label="Equity" value={usd(r.equity_usd)} />
+          {r.drawdown_pct != null && r.drawdown_pct < -0.5 && !throttled && (
+            <div className="mb-3 flex items-start gap-2 rounded-xl border border-[var(--warn)]/25 bg-[var(--warn-dim)] p-3">
+              <TrendingDown size={15} className="mt-0.5 shrink-0 text-[var(--warn)]" />
+              <p className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                <b className="text-[var(--warn)]">Core book {r.drawdown_pct.toFixed(1)}% below its peak.</b>{" "}
+                Realised P&amp;L peaked at +{usd(r.peak_realized_usd ?? 0)} and is now +{usd(r.realized_usd ?? 0)}.
+                The drawdown brake is <b>off by choice</b>, so position sizing is not reduced for it.
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <Stat label="Book equity" value={usd(r.book_equity_usd ?? r.equity_usd)} />
+            <Stat label="Peak" value={usd(r.high_water_usd)} />
+            <Stat label="Drawdown" value={r.drawdown_pct != null ? `${r.drawdown_pct.toFixed(1)}%` : "—"}
+              tone={r.drawdown_pct != null && r.drawdown_pct < -0.5 ? "bad" : undefined} />
             <Stat label="Open" value={`${r.open_positions} / ${r.max_concurrent}`} />
             <Stat label="Per class max" value={`${r.class_cap}`} />
             <Stat

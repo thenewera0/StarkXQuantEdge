@@ -168,9 +168,12 @@ def verify_phase_5_invariants_and_recomputations(tables: list[dict[str, Any]]):
     signal_ids = [int(r[0]) for r in trade_t["rows"]]
     with db.get_conn() as conn, conn.cursor() as cur:
         cur.execute("""
-            select s.id, s.entry, s.stop, s.target, o.r_net
+            select s.id, s.entry, s.stop, s.target, case when b.id is not null then b.r_net else o.r_net end
             from signals s
             join outcomes o on o.signal_id = s.id
+            -- Frozen reports quote r_net as recorded at the 2026-10-27 halt. Live outcomes.r_net was
+            -- recomputed on 2026-12-06 (scripts/repair_r_net.py), so read the phase-7 snapshot.
+            left join outcomes_backup_phase7 b on b.id = o.id
             where s.id = any(%s)
         """, (signal_ids,))
         db_trades = {r[0]: {"entry": float(r[1]), "stop": float(r[2]), "target": float(r[3]), "r_net": float(r[4])} for r in cur.fetchall()}

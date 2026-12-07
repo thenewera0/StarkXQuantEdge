@@ -490,13 +490,18 @@ export function describeScanner(s: ScannerStatus | null): { text: string; tone: 
   if (!l || l.at == null) return { text: "Waiting for first sweep since restart", tone: "warn" };
   const age = l.age_minutes != null ? `${Math.round(l.age_minutes)}m ago` : "";
   if (l.ok === false) return { text: `Last sweep crashed ${age}`, tone: "bad" };
-  if ((l.errors ?? 0) > 0) return { text: `${l.errors}/${l.scanned} candidates errored ${age}`, tone: "bad" };
+  const errs = l.errors ?? 0, scanned = l.scanned ?? 0;
+  // Most of the sweep failing is a real outage; a few symbols skipped (usually an exchange
+  // rate-limit cooldown) is a partial sweep, not an error, and the rest was still checked.
+  if (errs > 0 && errs * 2 >= scanned) return { text: `${errs}/${scanned} candidates failed ${age}`, tone: "bad" };
   if (l.blocked) return { text: `Blocked: ${l.blocked}`, tone: "warn" };
-  if ((l.emitted ?? 0) > 0) return { text: `${l.emitted} new signal(s) ${age}`, tone: "ok" };
+  const ratelimited = (l.error_samples ?? []).some((e) => /cooling down|rate.?limit|418|429/i.test(e));
+  const skipped = errs > 0 ? `; ${errs} skipped${ratelimited ? " (exchange rate limit)" : ""}` : "";
+  if ((l.emitted ?? 0) > 0) return { text: `${l.emitted} new signal(s)${skipped} ${age}`, tone: errs > 0 ? "warn" : "ok" };
   const top = Object.entries(l.silence_reasons ?? {}).sort((a, b) => b[1] - a[1])[0];
   return {
-    text: `Scanned ${l.scanned ?? 0}, none qualified${top ? ` (mostly ${top[0].replace(/_/g, " ")})` : ""} ${age}`,
-    tone: "ok",
+    text: `Checked ${scanned - errs} of ${scanned}, none qualified${top ? ` (mostly ${top[0].replace(/_/g, " ")})` : ""}${skipped} ${age}`,
+    tone: errs > 0 ? "warn" : "ok",
   };
 }
 
@@ -762,10 +767,10 @@ export async function fetchInvestments(): Promise<InvestScreen> {
 export type Sleeve = {
   name: string; weight: number; allocation_usd: number; trades: number;
   expectancy_pct: number; total_return_pct: number; vol_r: number;
-  paper: boolean; reason: string;
+  pnl_usd?: number; paper: boolean; reason: string;
 };
 export type Allocation = {
-  equity_usd: number; window_days: number; method: string; deployed_pct: number;
+  equity_usd: number; window_days: number; basis?: string; method: string; deployed_pct: number;
   sleeves: Sleeve[];
   cash: { weight: number; allocation_usd: number; reason: string };
 };
@@ -838,6 +843,9 @@ export async function fetchUniverse(category?: string): Promise<UniverseResponse
 // ---- Live risk state: exposure ceiling + drawdown throttle -----------------
 export type RiskExposure = {
   equity_usd: number; high_water_usd: number;
+  /** Core book in dollars: account + realised (net return x $1,000). */
+  book_equity_usd?: number; realized_usd?: number | null; peak_realized_usd?: number | null;
+  drawdown_pct?: number | null; throttle_applied?: boolean;
   open_positions: number; open_by_market: Record<string, number>;
   max_concurrent: number; class_cap: number;
   open_notional_usd: number; gross_used: number; gross_ceiling: number;

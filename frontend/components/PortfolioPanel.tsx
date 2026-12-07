@@ -34,7 +34,9 @@ export function PortfolioPanel({ equity = 1000 }: { equity?: number }) {
           </span>
           <div>
             <h3 className="text-[13.5px] font-semibold text-[var(--ink)]">Portfolio Allocation</h3>
-            <p className="text-[11px] text-[var(--ink-muted)]">Risk parity, tilted by proven expectancy</p>
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              Model split of the paper book · judged on the last {d?.window_days ?? "—"} days only
+            </p>
           </div>
         </div>
         <button onClick={load} className="flex items-center gap-1 text-xs text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]">
@@ -77,7 +79,8 @@ export function PortfolioPanel({ equity = 1000 }: { equity?: number }) {
       <p className="mt-3 flex items-start gap-1.5 text-[10.5px] leading-relaxed text-[var(--ink-muted)]">
         <Layers size={12} className="mt-0.5 shrink-0" />
         {d?.method ?? "—"}. Each sleeve is sized by its volatility, then scaled by realized expectancy;
-        paper sleeves and negative-expectancy sleeves get nothing.
+        incubator sleeves and negative-expectancy sleeves get nothing. Basis: {d?.basis ?? "—"}, so these
+        figures cover a shorter window than the all-time P&amp;L on the Overview.
       </p>
     </Card>
   );
@@ -90,12 +93,19 @@ function SleeveRow({ s }: { s: Sleeve }) {
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="text-[13px] font-medium capitalize text-[var(--ink)]">{s.name.replace(" (paper)", "")}</span>
         {s.paper && (
-          <span className="rounded border border-[var(--warn)]/30 bg-[var(--warn-dim)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--warn)]">PAPER</span>
+          <span className="rounded border border-[var(--warn)]/30 bg-[var(--warn-dim)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--warn)]">INCUBATOR</span>
         )}
         <span className={`text-[11px] tabular-nums ${good ? "text-[var(--profit)]" : "text-[var(--loss)]"}`}>
           {s.expectancy_pct > 0 ? "+" : ""}{s.expectancy_pct}%/trade
         </span>
-        <span className="text-[10.5px] tabular-nums text-[var(--ink-muted)]">{s.trades} trades</span>
+        <span className="text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+          {s.trades} trades
+          {s.pnl_usd != null && (
+            <> · <span className={s.pnl_usd >= 0 ? "text-[var(--profit)]" : "text-[var(--loss)]"}>
+              {s.pnl_usd >= 0 ? "+" : "−"}${Math.abs(s.pnl_usd).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+            </span></>
+          )}
+        </span>
         <span className="ml-auto text-right">
           <span className="text-base font-bold tabular-nums text-[var(--ink)]">{Math.round(s.weight * 100)}%</span>
           <span className="ml-2 text-[10.5px] tabular-nums text-[var(--ink-muted)]">{usd(s.allocation_usd)}</span>

@@ -41,10 +41,14 @@ def test_cohort_invariants():
             select s.id, s.symbol, coalesce(s.market, 'crypto') as market,
                    coalesce(s.strategy, 'core') as strategy, s.interval, s.label,
                    s.regime, coalesce(s.shadow, false) as shadow,
-                   coalesce(s.is_duplicate, false) as is_duplicate, o.r_net
+                   coalesce(s.is_duplicate, false) as is_duplicate,
+                   case when b.id is not null then b.r_net else o.r_net end as r_net
             from signals s
             join outcomes o on o.signal_id = s.id
-            where o.r_net is not null
+            -- Frozen reports quote r_net as recorded at the 2026-10-27 halt. Live outcomes.r_net was
+            -- recomputed on 2026-12-06 (scripts/repair_r_net.py), so read the phase-7 snapshot.
+            left join outcomes_backup_phase7 b on b.id = o.id
+            where (case when b.id is not null then b.r_net else o.r_net end) is not null
               -- Frozen baseline: the counts below were captured at the 2026-10-27 program halt.
               -- Without this cutoff every new forward trade (flash paper, resumed core) broke it.
               and s.created_at < '2026-10-27T00:00:00Z'

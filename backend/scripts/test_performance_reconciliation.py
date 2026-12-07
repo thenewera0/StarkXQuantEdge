@@ -62,6 +62,27 @@ def main() -> int:
     check("flash P&L agrees across endpoints", abs(fperf["combined"]["realized_pnl_usd"] - fgt) < 0.01
           and abs(bys["strategies"][flash_key]["realized_pnl_usd"] - fgt) < 0.01,
           f"{fperf['combined']['realized_pnl_usd']} {bys['strategies'][flash_key]['realized_pnl_usd']}")
+    # Risk panel: the core book's realised P&L must be the same dollars, not raw return fractions
+    # (it used to report a 0.09% drawdown on a book that had given back $884).
+    from app import scanner, portfolio
+    book = scanner._book_state(force=True)
+    check("risk book realised $ == ledger", abs(book["realized_usd"] - gt) < 0.01, f"{book['realized_usd']}")
+    check("risk book equity == account + ledger", abs(book["book_equity"] - (book["equity"] + gt)) < 0.01)
+    check("drawdown brake stays off (user decision 2026-12-07)", book["budget"]["throttle"] == 1.0)
+
+    # Fund page: its 90-day sleeve dollars must equal the DB sum over the same window.
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"""select count(*), coalesce(sum(o.pnl), 0) from outcomes o join signals s on s.id = o.signal_id
+                        where o.pnl is not null and {CORE} and o.resolved_at > now() - interval '90 days'
+                          and coalesce(s.initial_stop, s.stop) is not null and s.entry is not null
+                          and s.entry <> 0 and coalesce(s.initial_stop, s.stop) <> s.entry""")
+        wn, wsum = cur.fetchone()
+    core_sleeve = next((x for x in portfolio.allocate(1000)["sleeves"] if x["name"] == "core"), None)
+    if wn:
+        check("Fund core sleeve 90d $ == DB", core_sleeve is not None and core_sleeve["trades"] == wn
+              and abs(core_sleeve["pnl_usd"] - round(float(wsum) * SIZE, 2)) < 0.01,
+              f"{core_sleeve and core_sleeve['pnl_usd']} vs {round(float(wsum) * SIZE, 2)}")
+
     inj = performance.performance(trade_size=SIZE, strategy="x' or '1'='1")
     check("strategy filter is parameterised (no SQL injection)", inj.get("combined", {}).get("closed_trades") == 0)
 

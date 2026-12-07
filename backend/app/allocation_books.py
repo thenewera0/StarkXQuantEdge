@@ -387,7 +387,12 @@ def run_daily() -> dict:
             cur.execute("SELECT day, equity, weights, prices, last_rebalance FROM paper_books "
                         "WHERE book=%s ORDER BY day DESC LIMIT 1", (book,))
             row = cur.fetchone()
-            if row and row[0] >= today:
+            if row and row[0] > today:
+                # A row dated after the last finished close was marked on a live, unfinished bar.
+                # Say so instead of reporting "up to date" while the book silently freezes.
+                out[book] = f"latest row {row[0]} is after the last finished close {today}"
+                continue
+            if row and row[0] == today:
                 out[book] = "up to date"
                 continue
             if row is None:

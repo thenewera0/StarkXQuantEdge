@@ -167,29 +167,35 @@ def _book_state(force: bool = False) -> dict:
     # Heat = what the whole book loses if every open position stops out. Each position was sized
     # to risk risk_per_trade_pct, so heat is simply that times the number of open positions.
     open_heat = sum(per_market.values()) * (settings.risk_per_trade_pct / 100.0)
-    high_water = _high_water(equity)
+    dd = _book_drawdown(equity)
     state = {
         "slots": max(0, cap - sum(per_market.values())),
         "per_market": per_market,
         "open_notional": open_notional,
         "raw_notional": raw_notional,
         "open_heat": open_heat,
-        "budget": sizing.exposure_budget(equity, open_notional, high_water, open_heat),
+        # Drawdown brake deliberately NOT applied (user decision 2026-12-07): high_water=None
+        # makes the throttle 1.0. The true drawdown is still measured and reported below.
+        "budget": sizing.exposure_budget(equity, open_notional, None, open_heat),
         "equity": equity,
-        "high_water": round(high_water, 2),
+        **dd,
     }
     _book_cache = (now, state)
     return state
 
 
-def _high_water(equity: float) -> float:
-    """Peak equity reached, from realised P&L. Drives the drawdown throttle.
+def _book_drawdown(equity: float) -> dict:
+    """The core book's realised curve in DOLLARS: account + each closed trade's net return x trade size.
 
-    Falls back to current equity (throttle inactive) when there is no history to measure against —
-    an unknown drawdown must not be treated as a large one, or a fresh account would start
-    de-risked for no reason.
+    This used to add raw return fractions (0.0022) to a dollar equity ($1,000), so a book that had
+    given back $884 from a +$1,822 peak reported a 0.09% drawdown. Now in one unit, matching
+    app/performance.py::trade_usd. Reported only: the drawdown brake is not applied (see caller).
     """
     from . import db
+    from .performance import trade_usd
+    size = settings.standard_trade_size_usd
+    out = {"high_water": round(equity, 2), "book_equity": round(equity, 2), "realized_usd": 0.0,
+           "peak_realized_usd": 0.0, "drawdown_pct": 0.0, "throttle_applied": False}
     try:
         with db.get_conn() as conn, conn.cursor() as cur:
             cur.execute(
@@ -198,16 +204,16 @@ def _high_water(equity: float) -> float:
             )
             pnls = [float(r[0]) for r in cur.fetchall()]
     except Exception:
-        return equity
-    if not pnls:
-        return equity
-    # Walk the realised curve backwards from today's equity to recover its running peak.
-    start = equity - sum(pnls)
-    running, peak = start, start
+        return out
+    running = peak = 0.0
     for p in pnls:
-        running += p
+        running += trade_usd(p, size)
         peak = max(peak, running)
-    return max(peak, equity)
+    book, hw = equity + running, equity + peak
+    out.update({"high_water": round(hw, 2), "book_equity": round(book, 2),
+                "realized_usd": round(running, 2), "peak_realized_usd": round(peak, 2),
+                "drawdown_pct": round((book / hw - 1.0) * 100, 2) if hw > 0 else 0.0})
+    return out
 
 
 def _class_cap() -> int:

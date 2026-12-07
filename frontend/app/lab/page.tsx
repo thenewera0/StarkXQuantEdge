@@ -688,7 +688,9 @@ export default function LabPage() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
               <div className="p-3 rounded-[8px] bg-[#0B0F14] border border-[#1E2733]">
-                <span className="text-[10px] text-[#8B98A9] block">Total Virtual Equity</span>
+                <span className="text-[10px] text-[#8B98A9] block" title="Each Lab variant runs its own $10,000 sandbox, including paused ones. Separate from the core/flash books, which value each trade at $1,000.">
+                  Lab sandbox equity ($10k per variant)
+                </span>
                 <span className="text-base font-bold text-white">
                   {portfolio?.totalEquityUsd != null ? `$${portfolio.totalEquityUsd.toLocaleString()}` : "—"}
                 </span>

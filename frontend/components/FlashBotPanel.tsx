@@ -165,7 +165,7 @@ export function FlashBotPanel() {
           </div>
           <div>
             <div className="text-sm font-semibold tracking-tight text-white">Flash Bot</div>
-            <div className="text-[10px] text-[var(--ink-muted)]">1h · long-only · trailing stop protected</div>
+            <div className="text-[10px] text-[var(--ink-muted)]">15m / 1h · long &amp; short · paper only</div>
           </div>
         </div>
         <button
@@ -179,15 +179,22 @@ export function FlashBotPanel() {
         </button>
       </div>
 
-      {/* Honest paper incubator status */}
-      <div className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/[0.06] p-3">
-        <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-400" />
-        <div className="text-[11.5px] leading-relaxed text-emerald-200/90">
-          <span className="font-semibold text-emerald-300">Paper testing incubator.</span> Currently{" "}
-          <span className="font-semibold text-white">{totalTrades} paper trades</span> completed with{" "}
-          <span className="font-semibold text-emerald-300">{(hitRate * 100).toFixed(1)}% win rate</span> and{" "}
-          <span className="font-semibold text-emerald-300">{usd(realizedPnlUsd)} net profit</span>. Outfitted with
-          1.0R trailing profit-locks while lossy setup buckets (e.g. dips) are automatically deactivated.
+      {/* Honest paper incubator status — coloured by the actual result, not always green */}
+      <div className={`mb-4 flex items-start gap-2 rounded-xl border p-3 ${
+        realizedPnlUsd >= 0 ? "border-emerald-500/20 bg-emerald-500/[0.06]" : "border-rose-500/25 bg-rose-500/[0.06]"}`}>
+        <CheckCircle2 size={15} className={`mt-0.5 shrink-0 ${realizedPnlUsd >= 0 ? "text-emerald-400" : "text-rose-400"}`} />
+        <div className="text-[11.5px] leading-relaxed text-slate-300">
+          <span className="font-semibold text-white">Paper testing incubator.</span>{" "}
+          <span className="font-semibold text-white">{totalTrades} paper trades</span> closed, {" "}
+          <span className="font-semibold text-white">{(hitRate * 100).toFixed(1)}% won</span>, net{" "}
+          <span className={`font-semibold ${realizedPnlUsd >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+            {usd(realizedPnlUsd)}
+          </span>{" "}
+          all time (each trade&apos;s net return × $1,000).
+          {status?.stats && (
+            <> Last {status.window_days} days: {status.stats.trades} trades, {usd(status.stats.pnl_frac * 1000)}.</>
+          )}{" "}
+          Trigger buckets with a losing record switch off automatically.
         </div>
       </div>
 

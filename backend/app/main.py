@@ -468,6 +468,11 @@ def risk_exposure() -> dict:
     return {
         "equity_usd": book["equity"],
         "high_water_usd": book.get("high_water", book["equity"]),
+        "book_equity_usd": book.get("book_equity", book["equity"]),
+        "realized_usd": book.get("realized_usd"),
+        "peak_realized_usd": book.get("peak_realized_usd"),
+        "drawdown_pct": book.get("drawdown_pct"),
+        "throttle_applied": book.get("throttle_applied", False),
         "open_positions": sum(book["per_market"].values()),
         "open_by_market": book["per_market"],
         "max_concurrent": tier["max_concurrent"],

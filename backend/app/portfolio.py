@@ -40,11 +40,13 @@ def _sleeve_stats(days: int = 90) -> dict[str, dict]:
                 f"""
                 select case when coalesce(s.strategy,'core') = 'flash' then 'flash' else 'core' end sleeve,
                        s.shadow,
-                       o.pnl / nullif(abs(s.entry - s.stop) / nullif(abs(s.entry),0), 0) as r,
+                       o.pnl / nullif(abs(s.entry - coalesce(s.initial_stop, s.stop))
+                                      / nullif(abs(s.entry),0), 0) as r,
                        o.pnl as ret
                 from outcomes o join signals s on s.id = o.signal_id
-                where o.pnl is not null and s.entry is not null and s.stop is not null
-                  and s.entry <> 0 and s.stop <> s.entry
+                where o.pnl is not null and s.entry is not null
+                  and coalesce(s.initial_stop, s.stop) is not null
+                  and s.entry <> 0 and coalesce(s.initial_stop, s.stop) <> s.entry
                   and o.resolved_at > now() - interval '{int(days)} days'
                 """
             )
@@ -99,16 +101,20 @@ def allocate(equity: float | None = None, days: int = 90) -> dict:
         elif s["trades"] < settings.portfolio_min_trades:
             tilt, why = 0.35, f"thin record ({s['trades']} trades) — starter allocation"
         elif exp_ret <= 0:
-            tilt, why = 0.0, f"negative expectancy ({exp_ret*100:+.2f}%/trade) — stood down"
+            tilt, why = 0.0, (f"negative expectancy ({exp_ret*100:+.2f}%/trade over {s['trades']} trades "
+                              f"in the last {int(days)} days) — stood down")
         else:
             tilt = min(1.5, 0.5 + exp_ret * 100.0)
-            why = (f"proven +{exp_ret*100:.2f}%/trade over {s['trades']} trades "
-                   f"({s['total_return']*100:+.1f}% total)")
+            usd = s["total_return"] * settings.standard_trade_size_usd
+            why = (f"+{exp_ret*100:.2f}%/trade over {s['trades']} trades in the last {int(days)} days "
+                   f"({'+' if usd >= 0 else '-'}${abs(usd):,.2f})")
 
         sleeves.append({
             "name": name, "raw": risk_parity * tilt, "trades": s["trades"],
             "expectancy_r": s["expectancy_r"], "expectancy_pct": round(exp_ret * 100, 3),
             "total_return_pct": round(s["total_return"] * 100, 2),
+            # Same dollar basis as every other page: each trade's net return x the standard size.
+            "pnl_usd": round(s["total_return"] * settings.standard_trade_size_usd, 2),
             "vol_r": s["vol_r"], "paper": s["paper"], "reason": why,
         })
 
@@ -129,6 +135,8 @@ def allocate(equity: float | None = None, days: int = 90) -> dict:
     return {
         "equity_usd": equity,
         "window_days": days,
+        "basis": f"closed trades in the last {int(days)} days; $ = net return x "
+                 f"${settings.standard_trade_size_usd:,.0f} per trade",
         "method": "inverse-volatility risk parity, tilted by realized expectancy, cash-floored",
         "sleeves": sleeves,
         "cash": {

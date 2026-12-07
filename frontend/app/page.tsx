@@ -231,7 +231,7 @@ export default function Dashboard() {
         <>
           <ViewHeader
             title="Flash Bot (Paper Incubator)"
-            subtitle="Autonomous 1h crypto scalper testing environment. Runs 100% on paper — completely isolated virtual sandbox."
+            subtitle="15m / 1h crypto scalper, long and short. Runs 100% on paper — an isolated incubator, never real orders."
           />
           <div className="w-full">
             <FlashBotPanel />
