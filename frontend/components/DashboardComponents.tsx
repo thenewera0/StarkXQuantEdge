@@ -216,7 +216,7 @@ export function PortfolioOverview() {
               <div className="mt-2 text-xs text-amber-400/90 max-w-xl">
                 No core trade has closed in {Math.round(idleDays)} days, so this curve is flat. That is the core
                 scanner finding no qualifying setup, not a frozen screen ({scanInfo.text}). Flash, Lab, the
-                paper books and the NSE ledger trade separately — see “What’s running”.
+                paper books and the NSE ledger trade separately — see “Every book” below.
               </div>
             )}
           </div>
@@ -399,6 +399,9 @@ export function EngineActivity() {
   const events = usePolled("lab-events", () => fetchLabEvents(50), 60_000);
   const books = usePolled("paper-books", fetchPaperBooks, 300_000);
   const nse = usePolled("nse-paper", fetchNsePaper, 300_000);
+  const lab = usePolled("lab-health", fetchLabHealth);
+  const flashSt = usePolled("flash-status", fetchFlashStatus, 60_000);
+  const summary = usePolled("summary", summaryQ, 60_000);
 
   const core = bs?.strategies?.["core"];
   const flash = bs?.strategies?.["flash (paper)"] ?? bs?.strategies?.["flash"];
@@ -408,31 +411,46 @@ export function EngineActivity() {
   const nifty = nse?.indices?.["NIFTY"];
   const niftyState = nifty?.state ?? null;
 
-  const rows: { name: string; status: string; detail: string }[] = [
+  const week = summary?.week;
+  const flashWeek = flashSt?.stats && bs?.trade_size_usd != null ? flashSt.stats.pnl_frac * bs.trade_size_usd : null;
+  const basketPnl = basket ? basket.equity - basket.start_equity : null;
+  const rows: { name: string; pnl: string; pnlTone: string; pnlNote: string; status: string; detail: string }[] = [
     {
       name: "Core scanner",
-      status: core ? `last trade closed ${ago(core.last_closed_at)}` : "—",
+      pnl: usd(core?.realized_pnl_usd), pnlTone: tone(core?.realized_pnl_usd),
+      pnlNote: week ? `this week ${usd(week.realized_pnl_usd)} on ${week.trades}` : "all time",
+      status: core ? `${core.trades} trades · last closed ${ago(core.last_closed_at)}` : "—",
       detail: describeScanner(scan).text,
     },
     {
       name: "Flash bot (paper)",
-      status: flash ? `last trade closed ${ago(flash.last_closed_at)}` : "—",
+      pnl: usd(flash?.realized_pnl_usd), pnlTone: tone(flash?.realized_pnl_usd),
+      pnlNote: flashWeek != null ? `last ${flashSt?.window_days ?? 7}d ${usd(flashWeek)} on ${flashSt?.stats?.trades ?? "—"}` : "all time",
+      status: flash ? `${flash.trades} trades · last closed ${ago(flash.last_closed_at)}` : "—",
       detail: live ? `${live.flash_open ?? 0} open now` : "—",
     },
     {
-      name: "Lab (18 variants)",
-      status: lastLabTrade ? `last fill/exit ${ago(lastLabTrade.ts)}` : events ? "no fills yet" : "—",
+      name: "Lab ($10k sandbox per variant)",
+      pnl: usd(lab?.realizedNetUsd), pnlTone: tone(lab?.realizedNetUsd),
+      pnlNote: lab ? `${lab.closedTrades ?? 0} closed, net of costs` : "—",
+      status: lab ? `${lab.openPositions} open · last exit ${ago(lab.lastExitAt ?? lastLabTrade?.ts ?? null)}` : "—",
       detail: lastLabEval ? `last evaluated ${ago(lastLabEval.ts)}` : "—",
     },
     {
-      name: "Allocation paper books",
-      status: basket ? `basket ${usd(basket.equity - basket.start_equity)} since ${basket.start}` : books ? "first mark pending" : "—",
+      name: "Allocation paper books ($10k each)",
+      pnl: usd(basketPnl), pnlTone: tone(basketPnl),
+      pnlNote: basket ? `basket since ${basket.start}` : "—",
+      status: books?.books
+        ? Object.entries(books.books).map(([k, b]) => `${k} ${usd(b.equity - b.start_equity, 0)}`).join(" · ")
+        : "first mark pending",
       detail: basket ? `last mark ${basket.curve[basket.curve.length - 1]?.date ?? "—"}` : "marks daily 00:40 UTC",
     },
     {
       name: "NSE index RSI(2)",
+      pnl: nse ? `₹${nse.paper.net_pnl_inr.toLocaleString("en-IN")}` : "—", pnlTone: tone(nse?.paper.net_pnl_inr),
+      pnlNote: "on ₹1L notional",
       status: nse ? `${nse.paper.open.length} open · ${nse.paper.closed_count} closed` : "—",
-      detail: niftyState ? `NIFTY RSI(2) ${niftyState.rsi2} — enters below 10` : "—",
+      detail: niftyState ? `NIFTY RSI(2) ${niftyState.rsi2} — enters below 10 in an uptrend` : "—",
     },
   ];
 
@@ -440,16 +458,20 @@ export function EngineActivity() {
     <Card className="p-6 h-full flex flex-col">
       <div className="flex justify-between items-center mb-4">
         <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-          <TrendingUp size={16} className="text-[#00d4ff]" /> What&rsquo;s running
+          <TrendingUp size={16} className="text-[#00d4ff]" /> Every book — P&amp;L and status
         </h3>
         <span className="text-[10px] text-[var(--ink-muted)]">refreshes every 30s</span>
       </div>
       <div className="flex-1 space-y-3">
         {rows.map((r) => (
           <div key={r.name} className="border-b border-white/5 pb-2 last:border-0">
-            <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
               <span className="font-medium text-white">{r.name}</span>
-              <span className="text-slate-300 text-right">{r.status}</span>
+              <span className={`font-semibold tabular-nums ${r.pnlTone}`}>{r.pnl}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] mt-0.5">
+              <span className="text-slate-300">{r.status}</span>
+              <span className="text-[var(--ink-muted)] text-right">{r.pnlNote}</span>
             </div>
             <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">{r.detail}</div>
           </div>

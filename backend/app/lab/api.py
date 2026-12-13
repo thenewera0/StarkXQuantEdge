@@ -119,6 +119,9 @@ class LabHealth(BaseModel):
     ledgerReconciled: bool
     deltaUsd: float
     openPositions: int
+    closedTrades: int = 0
+    realizedNetUsd: float = 0.0
+    lastExitAt: Optional[str] = None
     variantsActive: int
     trialsRegistered: int
     expectedFalsePositives: float
@@ -163,8 +166,13 @@ def get_leaderboard() -> List[VariantRow]:
     for v in variants:
         vid = v["variant_id"]
         tier = v["tier"]
-        n_trades = v["total_trades"]
-        active_days = v["active_days"]
+        # Live from the closed-trade ledger, not the per-variant totals the daily 00:20 job stores:
+        # those lagged by up to a day (11 trades shown while 13 had closed).
+        from app.lab.engine import net_trade_stats
+        live_trades = _engine.storage.get_variant_trades(vid, forward_only=True)
+        live = net_trade_stats([dict(t) for t in live_trades])
+        n_trades = live["n_trades"]
+        active_days = live["active_days"]
 
         # Target thresholds for next tier progression
         if tier == "T0":
@@ -204,11 +212,11 @@ def get_leaderboard() -> List[VariantRow]:
             status=v["status"],
             nTrades=n_trades,
             activeDays=active_days,
-            meanNetR=v["mean_net_r"],
+            meanNetR=round(live["mean_net_r"], 4),
             ciLow=v["ci_low"],
             ciHigh=v["ci_high"],
-            profitFactor=v["profit_factor"],
-            maxDdPct=v["max_dd_pct"],
+            profitFactor=round(live["profit_factor"], 2),
+            maxDdPct=live["max_dd_pct"],
             vsControlR=v["vs_control_r"],
             vsControlCiLow=v["vs_control_ci_low"],
             afterTaxUsdPerYearAt1k=TaxYears(a=round(net_a, 2), b=round(net_b, 2)),

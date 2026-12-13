@@ -26,7 +26,7 @@ def _pair(symbol: str) -> str:
 
 
 def fetch_klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500) -> pd.DataFrame:
-    """OHLCV DataFrame (open, high, low, close, volume) indexed by UTC time, oldest first."""
+    """OHLCV DataFrame (open, high, low, close, volume) indexed by UTC CLOSE time, oldest first."""
     if interval not in _INTERVAL:
         raise RuntimeError(f"Kraken: unsupported interval '{interval}'")
     pair = _pair(symbol)
@@ -46,7 +46,13 @@ def fetch_klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500
 
     cols = ["time", "open", "high", "low", "close", "vwap", "volume", "count"]
     df = pd.DataFrame(result[key], columns=cols)
-    df["time"] = pd.to_datetime(df["time"], unit="s", utc=True)
+    # Kraken stamps a bar at its OPEN and its last row is the live, uncommitted bar. Binance (which
+    # this replaces during a rate-limit ban) stamps at CLOSE (open + interval - 1ms), and every
+    # caller drops a bar whose close stamp is still in the future as unfinished. Use the same
+    # convention, or a ban silently feeds open-stamped live candles to the scanner and paper books
+    # (a book row dated 2026-12-13 was marked at 00:40 UTC on a 40-minute-old daily candle).
+    df["time"] = (pd.to_datetime(df["time"], unit="s", utc=True)
+                  + pd.Timedelta(minutes=_INTERVAL[interval]) - pd.Timedelta(milliseconds=1))
     df = df.set_index("time").sort_index()
     for col in ("open", "high", "low", "close", "volume"):
         df[col] = pd.to_numeric(df[col], errors="coerce")

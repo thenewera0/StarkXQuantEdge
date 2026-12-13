@@ -1000,6 +1000,10 @@ export interface LabHealth {
   ledgerReconciled: boolean;
   deltaUsd: number;
   openPositions: number;
+  /** Closed forward trades across all variants, net of fees/slippage/funding, on $10k sandboxes. */
+  closedTrades?: number;
+  realizedNetUsd?: number;
+  lastExitAt?: string | null;
   variantsActive: number;
   trialsRegistered: number;
   expectedFalsePositives: number;

@@ -49,6 +49,46 @@ _NO_FEED_PREFIXES = ("nse_",)
 _candle_cache: Dict[Tuple[str, str], Tuple[float, pd.DataFrame]] = {}
 
 
+
+LAB_START_EQUITY = 10000.0
+
+
+def net_trade_stats(trades: List[Dict]) -> Dict[str, Any]:
+    """Net-of-cost evidence for one variant's closed trades. Mutates each trade with
+    gross_r / net_pnl_usd / realized_r (net R), and returns the summary both the daily
+    self-improvement job and the live leaderboard show, so the two can never disagree.
+
+    max_dd_pct is the deepest fall of the variant's $10k book from its running peak, walking
+    trades in exit order. It used to be stored as 0.0 forever, so the governor's 15% drawdown
+    pause could never fire and the leaderboard showed 0% drawdown on an all-loss variant.
+    """
+    for t in trades:
+        if "net_pnl_usd" not in t:
+            risk = float(t.get("risk_r_usd") or 0.0) or 1e-9
+            costs = sum(float(t.get(k) or 0.0) for k in
+                        ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
+            t["gross_r"] = t.get("realized_r")
+            t["net_pnl_usd"] = float(t.get("realized_pnl_usd") or 0.0) - costs
+            t["realized_r"] = t["net_pnl_usd"] / risk
+    rs = [t["realized_r"] for t in trades if t["realized_r"] is not None]
+    wins = [r for r in rs if r > 0]
+    losses = [abs(r) for r in rs if r < 0]
+    eq = peak = LAB_START_EQUITY
+    max_dd = 0.0
+    for t in sorted(trades, key=lambda x: str(x.get("exit_time") or x.get("entry_time") or "")):
+        eq += t["net_pnl_usd"]
+        peak = max(peak, eq)
+        max_dd = max(max_dd, (peak - eq) / peak * 100.0 if peak > 0 else 0.0)
+    return {
+        "n_trades": len(trades),
+        "active_days": len({str(t["entry_time"])[:10] for t in trades}),
+        "mean_net_r": float(np.mean(rs)) if rs else 0.0,
+        "profit_factor": (sum(wins) / max(sum(losses), 1e-4)) if losses else (2.0 if wins else 1.0),
+        "max_dd_pct": round(max_dd, 2),
+        "realized_usd": sum(t["net_pnl_usd"] for t in trades),
+    }
+
+
 def _variant_direction(strategy_id: str, variant_id: str) -> str:
     """Registered direction. Cross-sectional and pairs books are two-sided by construction."""
     if "short" in variant_id.lower():
@@ -547,13 +587,8 @@ class LabEngine:
             vid = v["variant_id"]
             trades = self.storage.get_variant_trades(vid, forward_only=True)
             # Evidence is NET of fees, GST, slippage and funding. realized_r is gross price R.
-            for t in trades:
-                risk = float(t.get("risk_r_usd") or 0.0) or 1e-9
-                costs = sum(float(t.get(k) or 0.0) for k in
-                            ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
-                t["gross_r"] = t.get("realized_r")
-                t["net_pnl_usd"] = float(t.get("realized_pnl_usd") or 0.0) - costs
-                t["realized_r"] = t["net_pnl_usd"] / risk
+            stats = net_trade_stats(trades)
+            v["max_dd_pct"] = stats["max_dd_pct"]
             dates = [str(t["entry_time"])[:10] for t in trades]
 
             # Evidence Tier Evaluation
@@ -714,12 +749,20 @@ class LabEngine:
         # Ledger check: each variant's stored equity must equal 10k + net P&L of its closed
         # forward trades (equity is updated as positions close, and recomputed daily).
         delta = 0.0
+        closed = 0
+        realized = 0.0
+        last_exit = None
         for v in variants:
             trades = self.storage.get_variant_trades(v["variant_id"], forward_only=True)
             net = sum(float(t.get("realized_pnl_usd") or 0.0) - sum(
                 float(t.get(k) or 0.0) for k in ("fee_paid_usd", "gst_paid_usd", "slippage_usd", "funding_paid_usd"))
                 for t in trades)
             delta += abs(float(v["equity_usd"]) - (10000.0 + net))
+            closed += len(trades)
+            realized += net
+            for t in trades:
+                if t.get("exit_time") and (last_exit is None or str(t["exit_time"]) > last_exit):
+                    last_exit = str(t["exit_time"])
         last_tick = getattr(self, "_last_tick_at", None)
         lag = int(_time.time() - last_tick) if last_tick else -1
         return {
@@ -727,6 +770,9 @@ class LabEngine:
             "ledgerReconciled": delta < 0.05,
             "deltaUsd": round(delta, 2),
             "openPositions": len(open_pos),
+            "closedTrades": closed,
+            "realizedNetUsd": round(realized, 2),
+            "lastExitAt": last_exit,
             "variantsActive": len(active),
             "trialsRegistered": self.storage.get_trials_count(),
             "expectedFalsePositives": round(0.05 * max(t2_t3_count, 1), 2),
